@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run on a fresh core checkout. Standard output is the checksum manifest.
+set -euo pipefail
+export LC_ALL=C
+ci=$(cd "$(dirname "$0")/.." && pwd)
+src=$(cd "${1:?missing core checkout}" && pwd)
+mode=${2:-all}
+cd "$ci"
+case "$mode" in
+  all) patches=(patches/*.patch) ;;
+  server-only) patches=(patches/0049-playbot-server.patch) ;;
+  *) echo "Unknown patch set: $mode" >&2; exit 2 ;;
+esac
+[[ -f patches/0049-playbot-server.patch ]]
+[[ -z $(git -C "$src" status --porcelain) ]] || { echo 'A clean core checkout is required' >&2; exit 1; }
+for patch in "${patches[@]}"; do
+  echo "Applying $patch" >&2
+  git -C "$src" apply --index --whitespace=nowarn "$ci/$patch"
+  if ! git -C "$src" diff --cached --quiet HEAD -- modules; then
+    echo "Unexpected change to modules in $patch" >&2
+    exit 1
+  fi
+done
+if [[ $mode == all ]]; then
+  bash scripts/check-0045.sh "$src" >&2
+fi
+sha256sum "${patches[@]}"

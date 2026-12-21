@@ -1,0 +1,118 @@
+name: Playbot Linux x86_64
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '27 19 * * *' # 03:27 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      patches:
+        description: Core patches to apply
+        type: choice
+        options: [all, server-only]
+        default: all
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: playbot-linux-${{ github.ref }}-${{ inputs.patches || 'all' }}
+  cancel-in-progress: false
+
+env:
+  CORE_REPO: langzaifei/azerothcore-wotlk
+  PATCH_SET: ${{ inputs.patches || 'all' }}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      core: ${{ steps.revision.outputs.core }}
+      package: ${{ steps.revision.outputs.package }}
+      build: ${{ steps.revision.outputs.build }}
+    steps:
+      - name: Resolve Playerbot and check for an existing package
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          core=$(git ls-remote --exit-code "https://github.com/$CORE_REPO.git" refs/heads/Playerbot | cut -f1)
+          [[ $core =~ ^[0-9a-f]{40}$ ]]
+          package="azerothcore-linux-x86_64-${PATCH_SET}-${core}-${GITHUB_SHA}"
+          build=true
+          if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+            existing=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${package}&per_page=100" \
+              --jq '[.artifacts[] | select(.expired == false)] | length')
+            if (( existing > 0 )); then build=false; fi
+          fi
+          printf 'core=%s\npackage=%s\nbuild=%s\n' "$core" "$package" "$build" >> "$GITHUB_OUTPUT"
+          printf 'Core `%s` · CI `%s` · patches `%s` · build `%s`\n' "$core" "$GITHUB_SHA" "$PATCH_SET" "$build" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPRESS: 'true'
+      PREFIX: /opt/azerothcore
+      PACKAGE: ${{ needs.resolve.outputs.package }}
+    steps:
+      - name: Checkout CI at the triggering revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checkout Playerbot at the resolved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.CORE_REPO }}
+          ref: ${{ needs.resolve.outputs.core }}
+          path: src
+          persist-credentials: false
+      - name: Apply core patches in order
+        run: bash ci/scripts/apply-playbot.sh src "$PATCH_SET" > patches.sha256
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cmake ninja-build clang-18 ccache \
+            libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev zlib1g-dev
+      - name: Cache compiler output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: playbot-noble-clang18-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: playbot-noble-clang18-
+      - name: Build and install in staging
+        run: |
+          cmake -S src -B build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DAPPS_BUILD=all -DTOOLS_BUILD=none -DSCRIPTS=static -DMODULES=none \
+            -DBUILD_TESTING=OFF -DUSE_COREPCH=ON -DUSE_SCRIPTPCH=ON
+          jobs=$(nproc)
+          test "$jobs" -gt 0
+          cmake --build build --parallel "$jobs"
+          DESTDIR="$GITHUB_WORKSPACE/stage" cmake --install build
+          ccache --show-stats
+      - name: Package servers, configuration templates, SQL and build provenance
+        run: bash ci/scripts/package-playbot.sh "stage$PREFIX" "$PACKAGE"
+      - name: Upload Linux package and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.PACKAGE }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30

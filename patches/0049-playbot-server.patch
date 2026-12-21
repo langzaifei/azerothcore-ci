@@ -1,0 +1,340 @@
+diff --git a/src/server/game/Motd/MotdMgr.cpp b/src/server/game/Motd/MotdMgr.cpp
+index ad4df47a26626572e8809c24b02d1467ec55d217..20773a1be92391de3723df8d023d73d94245a0e1 100644
+--- a/src/server/game/Motd/MotdMgr.cpp
++++ b/src/server/game/Motd/MotdMgr.cpp
+@@ -25,6 +25,24 @@
+ #include "WorldPacket.h"
+ #include <iterator>
+ 
++#include <iostream>
++#include <string>
++#include <algorithm>
++using namespace::std;
++
++string& replace_str(string& str, const string& to_replaced, const string& newchars)
++{
++     for(string::size_type pos = 0; pos != string::npos; pos += newchars.length())
++     {
++         pos = str.find(to_replaced,pos);
++         if(pos!=string::npos)
++            str.replace(pos,to_replaced.length(),newchars);
++         else
++             break;
++     }
++     return   str;
++}
++
+ namespace
+ {
+     // Stores translated worldpackets
+@@ -156,8 +174,12 @@ WorldPacket MotdMgr::CreateWorldPacket(std::string motd)
+     std::vector<std::string_view> motdTokens = Acore::Tokenize(motd, '@', true);
+     data << uint32(motdTokens.size()); // line count
+ 
+-    for (std::string_view token : motdTokens)
+-        data << token;
++    for (std::string_view token : motdTokens) {
++        std::string item = static_cast<std::string>(token);
++        item = replace_str(item, "This server runs on AzerothCore", "魔兽爱好者flower");
++        item = replace_str(item, "www.azerothcore.org", "欢迎您来到(永恒国度)[lastwowhome.cn]");
++        data << item;
++    }
+ 
+     return data;
+ }
+diff --git a/src/server/scripts/Commands/cs_misc.cpp b/src/server/scripts/Commands/cs_misc.cpp
+index 8fdedf405ed0b2850b1cf413183c6eedc5e4e0f3..a17541467ba9ac76818abeeeea5a7aa7fa0e235b 100644
+--- a/src/server/scripts/Commands/cs_misc.cpp
++++ b/src/server/scripts/Commands/cs_misc.cpp
+@@ -572,7 +572,11 @@ public:
+         {
+             target = PlayerIdentifier::FromTargetOrSelf(handler);
+         }
+-
++        
++        Optional<PlayerIdentifier> player = PlayerIdentifier::FromSelf(handler);
++        if (!player)
++            return false;
++        
+         WorldObject* object = handler->getSelectedUnit();
+ 
+         if (!object && !target)
+@@ -580,7 +584,8 @@ public:
+             return false;
+         }
+ 
+-        if (!object && target && target->IsConnected())
++        //edit by xjj, 目标不是自己的时候执行
++        if (target && target->IsConnected() && target->GetGUID() != player->GetGUID())
+         {
+             object = target->GetConnectedPlayer();
+         }
+diff --git a/src/server/scripts/Northrend/ChamberOfAspects/ObsidianSanctum/boss_sartharion.cpp b/src/server/scripts/Northrend/ChamberOfAspects/ObsidianSanctum/boss_sartharion.cpp
+index f738a0b46219068de8581b6ab00c25808a54bf0d..bdc8b8adb6c278e95b5e68d4a7dd750a9c3f3f0b 100644
+--- a/src/server/scripts/Northrend/ChamberOfAspects/ObsidianSanctum/boss_sartharion.cpp
++++ b/src/server/scripts/Northrend/ChamberOfAspects/ObsidianSanctum/boss_sartharion.cpp
+@@ -108,6 +108,17 @@ enum Spells
+     SPELL_FLAME_TSUNAMI_DAMAGE_AURA             = 57492,
+     SPELL_FLAME_TSUNAMI_LEAP                    = 60241,
+     SPELL_FULL_HEAL                             = 43978,
++	
++	//
++    SPELL_FIREBALL                              = 18392,
++    SPELL_BREATH_N_TO_S = 17086,
++    SPELL_BREATH_S_TO_N = 18351,
++    SPELL_BREATH_E_TO_W = 18576,
++    SPELL_BREATH_W_TO_E = 18609,
++    SPELL_BREATH_SE_TO_NW = 18564,
++    SPELL_BREATH_NW_TO_SE = 18584,
++    SPELL_BREATH_SW_TO_NE = 18596,
++    SPELL_BREATH_NE_TO_SW = 18617,
+ };
+ 
+ enum NPCs
+@@ -178,6 +189,15 @@ enum Events
+     EVENT_SARTHARION_CALL_VESPERON              = 32,
+ 
+     EVENT_MINIDRAKE_SPEECH                      = 34,
++
++    //
++    EVENT_FLY                                   = 35,
++    EVENT_LAND                                  = 36,
++    EVENT_SPELL_FIREBALL_FIRST                  = 37,
++    EVENT_FLY_START                             = 38,
++    EVENT_PHASE_ATTACK                          = 39,
++    EVENT_FLY_BLACK                             = 40,
++    EVENT_LIFTOFF                               = 41,
+ };
+ 
+ const Position portalPos[4] =
+@@ -350,6 +370,11 @@ struct boss_sartharion : public BossAI
+         dragonsCount = 0;
+         volcanoBlows.clear();
+         instance->DoRemoveAurasDueToSpellOnPlayers(SPELL_TWILIGHT_SHIFT);
++		
++		me->SetReactState(REACT_AGGRESSIVE);
++        me->SetCanFly(false);
++        me->SetDisableGravity(false);
++        me->SetSpeed(MOVE_RUN, me->GetCreatureTemplate()->speed_run, false);
+     }
+ 
+     void EnterEvadeMode(EvadeReason why) override
+@@ -390,6 +415,8 @@ struct boss_sartharion : public BossAI
+         extraEvents.ScheduleEvent(EVENT_SARTHARION_LAVA_STRIKE, 15s);
+         extraEvents.ScheduleEvent(EVENT_SARTHARION_BERSERK, 15min);
+ 
++        events.ScheduleEvent(EVENT_FLY_START, 30s);
++
+         // Store dragons
+         for (uint8 i = 0; i < MAX_DRAGONS; ++i)
+         {
+@@ -496,6 +523,50 @@ struct boss_sartharion : public BossAI
+         summons.Summon(summon);
+     }
+ 
++    void MovementInform(uint32 type, uint32 id) override
++    {
++        if (type != POINT_MOTION_TYPE && type != EFFECT_MOTION_TYPE)
++        {
++            return;
++        }
++
++        switch (id)
++        {
++            case 3:
++            {
++                me->SetFacingTo(5.0f);
++                events.ScheduleEvent(EVENT_LIFTOFF, 0s);
++                break;
++            }
++            case 4:
++            {
++                me->SetFacingTo(5.0f);
++                events.ScheduleEvent(EVENT_FLY, 0s);
++                break;
++            }
++            case 1:
++            {
++                me->SetFacingTo(1.57f);
++                events.ScheduleEvent(EVENT_SPELL_FIREBALL_FIRST, 3s);
++                break;
++            }
++            case 2:
++            {
++                me->SetCanFly(false);
++                me->SetDisableGravity(false);
++                me->SetSpeed(MOVE_RUN, me->GetCreatureTemplate()->speed_run, false);
++                me->SendMovementFlagUpdate();
++                events.ScheduleEvent(EVENT_PHASE_ATTACK, 0s);
++                break;
++            }
++            case 5:
++            {
++                me->SetFacingTo(5.0f);
++                events.ScheduleEvent(EVENT_LAND, 5s);
++            }
++        }
++    }
++
+     void DamageTaken(Unit* /*attacker*/, uint32& damage, DamageEffectType /*dmgType*/, SpellSchoolMask /*school*/) override
+     {
+         // Temporal hack, by some case some melee spells can bypass this aura damage reduction
+@@ -634,6 +705,71 @@ struct boss_sartharion : public BossAI
+                     summons.DespawnEntry(NPC_SAFE_AREA_TRIGGER);
+                     break;
+                 }
++                case EVENT_FLY_START:
++                {
++                    if (me->HealthAbovePct(10))
++                    {
++                        me->AttackStop();
++                        me->SetReactState(REACT_PASSIVE);
++                        me->StopMoving();
++                        DoResetThreatList();
++
++                        me->GetMotionMaster()->MovePoint(3, 3251.0f, 556.0f, 58.65f);
++                    }
++                    break;
++                }
++                case EVENT_LIFTOFF:
++                {
++                    Talk(2);
++                    me->SendMeleeAttackStop(me->GetVictim());
++                    me->GetMotionMaster()->MoveIdle();
++                    me->DisableSpline();
++                    me->SetCanFly(true);
++                    me->SetDisableGravity(true);
++                    me->SetOrientation(5.0f);
++                    me->SendMovementFlagUpdate();
++                    me->GetMotionMaster()->MoveTakeoff(4, me->GetPositionX(), me->GetPositionY(), me->GetPositionZ() + 20.0f);
++                    break;
++                }
++                case EVENT_FLY:
++                {
++                    me->SetDisableGravity(true);
++                    me->SetSpeed(MOVE_RUN, 3.28f, false);
++                    me->SendMovementFlagUpdate();
++                    me->GetMotionMaster()->MovePoint(1, me->GetPositionX(), 458.8f, me->GetPositionZ());
++                    break;
++                }
++                case EVENT_LAND:
++                {
++                    me->SendMeleeAttackStop(me->GetVictim());
++                    me->GetMotionMaster()->MoveLand(2, 3251.0f, 556.0f, 58.65f);
++                    DoResetThreatList();
++                    break;
++                }
++                case EVENT_SPELL_FIREBALL_FIRST:
++                {
++                    me->SetFacingTo(1.57f);
++                    DoCastAOE(SPELL_BREATH_E_TO_W);
++                    events.ScheduleEvent(EVENT_FLY_BLACK, 7300s);
++                    break;
++                }
++                case EVENT_PHASE_ATTACK:
++                {
++                    me->SetReactState(REACT_AGGRESSIVE);
++
++                    if (Unit* target = SelectTarget(SelectTargetMethod::MaxThreat, 0, 0, false))
++                    {
++                        AttackStart(target);
++                    }
++                    events.ScheduleEvent(EVENT_FLY_START, 30s);
++                    break;
++                }
++                case EVENT_FLY_BLACK:
++                {
++                    me->SetSpeed(MOVE_RUN, 3.28f, false);
++                    me->GetMotionMaster()->MovePoint(5, me->GetPositionX(), 556.0f, me->GetPositionZ() - 10);
++                    break;
++                }
+                 default:
+                     break;
+             }
+@@ -669,9 +805,10 @@ private:
+             {
+                 Creature* tsunami = me->SummonCreature(NPC_FLAME_TSUNAMI, 3211.0f, FlameTsunamiLeftOffsets[i], 57.083332f, 0.0f, TEMPSUMMON_TIMED_DESPAWN, 13500);
+ 
+-                if (((i - 1) % 3 == 0) && tsunami) // If center of wave
++                if ((i % 3 == 1) && tsunami) // If center of wave
+                     tsunami->CastSpell(tsunami, SPELL_FLAME_TSUNAMI_VISUAL, true);
+             }
++            me->SummonCreature(NPC_FLAME_TSUNAMI, 3246.13, 551.0f, 58.5f, 4.61f, TEMPSUMMON_TIMED_DESPAWN, 12000);
+         }
+         else
+         {
+@@ -679,9 +816,11 @@ private:
+             {
+                 Creature* tsunami = me->SummonCreature(NPC_FLAME_TSUNAMI, 3286.0f, FlameTsunamiRightOffsets[i], 57.083332f, 3.14f, TEMPSUMMON_TIMED_DESPAWN, 13500);
+ 
+-                if (((i - 1) % 3 == 0) && tsunami) // If center of wave
++                if ((i % 3 == 1) && tsunami) // If center of wave
+                     tsunami->CastSpell(tsunami, SPELL_FLAME_TSUNAMI_VISUAL, true);
+             }
++
++            me->SummonCreature(NPC_FLAME_TSUNAMI, 3232.13, 478.0f, 56.7f, 1.57f, TEMPSUMMON_TIMED_DESPAWN, 12000);
+         }
+     }
+ 
+@@ -699,7 +838,14 @@ private:
+             if (start) // Movement possibly simplified from official, ideally reevaluate in the future.
+             {
+                 tsunami->CastSpell(tsunami, SPELL_FLAME_TSUNAMI_DAMAGE_AURA, true);
+-                tsunami->GetMotionMaster()->MovePoint(0, ((tsunami->GetPositionX() < 3250.0f) ? 3286.0f : 3211.0f), tsunami->GetPositionY(), tsunami->GetPositionZ());
++                if (tsunami->GetOrientation() < 0.1f || tsunami->GetOrientation() > 3.0f)
++                    tsunami->GetMotionMaster()->MovePoint(0, ((tsunami->GetPositionX() < 3250.0f) ? 3286.0f : 3211.0f), tsunami->GetPositionY(), tsunami->GetPositionZ());
++
++                if ((tsunami->GetOrientation() > 1.0f && tsunami->GetOrientation() < 2.0f))
++                    tsunami->GetMotionMaster()->MovePoint(0, tsunami->GetPositionX(), 577.0f, tsunami->GetPositionZ());
++
++                if (tsunami->GetOrientation() > 4.0f)
++                    tsunami->GetMotionMaster()->MovePoint(0, tsunami->GetPositionX(), 497.0f, tsunami->GetPositionZ());
+             }
+             else
+             {
+diff --git a/src/server/scripts/Northrend/IcecrownCitadel/instance_icecrown_citadel.cpp b/src/server/scripts/Northrend/IcecrownCitadel/instance_icecrown_citadel.cpp
+index b7481db93de44472f37ded1a6868283420397079..9f378bcd2788f39d63e8efd9f3bec10c029bb73f 100644
+--- a/src/server/scripts/Northrend/IcecrownCitadel/instance_icecrown_citadel.cpp
++++ b/src/server/scripts/Northrend/IcecrownCitadel/instance_icecrown_citadel.cpp
+@@ -501,6 +501,24 @@ public:
+ 
+         void OnPlayerEnter(Player* player) override
+         {
++	    uint32 TeamIdInInstance = GetTeamIdInInstance();
++            if (TeamIdInInstance == TEAM_NEUTRAL)
++                TeamIdInInstance = player->GetTeamId();
++
++            uint32 changeFaction = 0;
++            if (TeamIdInInstance == TEAM_ALLIANCE && player->GetTeamId() != TEAM_ALLIANCE)
++            {
++                changeFaction = 1;
++                player->SetFaction(1);  //human
++            }
++            if (TeamIdInInstance == TEAM_HORDE && player->GetTeamId() != TEAM_HORDE)
++            {
++                changeFaction = 6;
++                player->SetFaction(6);  //TAUREN
++            }
++
++          
++
+             InstanceScript::OnPlayerEnter(player);
+             // for professor putricide hc
+             DoRemoveAurasDueToSpellOnPlayers(SPELL_GAS_VARIABLE);
+@@ -2385,6 +2403,16 @@ public:
+     {
+         return new instance_icecrown_citadel_InstanceMapScript(map);
+     }
++
++    void OnPlayerLeave(InstanceMap* map, Player* player) override
++    {
++        ChrRacesEntry const* rEntry = sChrRacesStore.LookupEntry(player->getRace());
++        if (rEntry != NULL && player->GetFaction() != rEntry->FactionID)
++            player->SetFaction(rEntry->FactionID);
++
++
++
++    }
+ };
+ 
+ void AddSC_instance_icecrown_citadel()
