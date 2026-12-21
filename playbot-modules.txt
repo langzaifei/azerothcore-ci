@@ -1,0 +1,6 @@
+azerothcore/mod-ah-bot master
+azerothcore/mod-ale master
+Wishmaster117/mod-multibot-bridge main
+mod-playerbots/mod-playerbots master
+azerothcore/mod-reward-played-time master
+azerothcore/mod-transmog master

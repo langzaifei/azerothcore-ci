@@ -1,4 +1,5 @@
 name: Playbot Linux x86_64
+run-name: Playbot + modules · ${{ github.event_name }} · ${{ inputs.patches || 'all' }} · ${{ github.ref_name }}
 
 on:
   push:
@@ -8,14 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       patches:
-        description: Core patches to apply
+        description: 'all publishes Latest, server-only omits CI optimizations and publishes a prerelease'
         type: choice
         options: [all, server-only]
         default: all
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: playbot-linux-${{ github.ref }}-${{ inputs.patches || 'all' }}
@@ -31,39 +31,32 @@ jobs:
     timeout-minutes: 10
     outputs:
       core: ${{ steps.revision.outputs.core }}
-      package: ${{ steps.revision.outputs.package }}
+      modules: ${{ steps.revision.outputs.modules }}
+      key: ${{ steps.revision.outputs.key }}
       build: ${{ steps.revision.outputs.build }}
     steps:
-      - name: Resolve Playerbot and check for an existing package
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          persist-credentials: false
+      - name: Resolve Playerbot and all module revisions
         id: revision
         env:
           GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          core=$(git ls-remote --exit-code "https://github.com/$CORE_REPO.git" refs/heads/Playerbot | cut -f1)
-          [[ $core =~ ^[0-9a-f]{40}$ ]]
-          package="azerothcore-linux-x86_64-${PATCH_SET}-${core}-${GITHUB_SHA}"
-          build=true
-          if [[ $GITHUB_EVENT_NAME == schedule ]]; then
-            existing=$(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${package}&per_page=100" \
-              --jq '[.artifacts[] | select(.expired == false)] | length')
-            if (( existing > 0 )); then build=false; fi
-          fi
-          printf 'core=%s\npackage=%s\nbuild=%s\n' "$core" "$package" "$build" >> "$GITHUB_OUTPUT"
-          printf 'Core `%s` · CI `%s` · patches `%s` · build `%s`\n' "$core" "$GITHUB_SHA" "$PATCH_SET" "$build" >> "$GITHUB_STEP_SUMMARY"
+        run: bash ci/scripts/resolve-playbot.sh
 
   build:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 300
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: 'true'
       PREFIX: /opt/azerothcore
-      PACKAGE: ${{ needs.resolve.outputs.package }}
     steps:
       - name: Checkout CI at the triggering revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,6 +73,12 @@ jobs:
           persist-credentials: false
       - name: Apply core patches in order
         run: bash ci/scripts/apply-playbot.sh src "$PATCH_SET" > patches.sha256
+      - name: Fetch pinned modules and apply their patches
+        env:
+          MODULES_LOCK: ${{ needs.resolve.outputs.modules }}
+        run: |
+          printf '%s\n' "$MODULES_LOCK" > modules.lock
+          bash ci/scripts/checkout-playbot-modules.sh
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
@@ -91,28 +90,78 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: playbot-noble-clang18-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: playbot-noble-clang18-
-      - name: Build and install in staging
+      - name: Build and install core with static modules
         run: |
           cmake -S src -B build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DAPPS_BUILD=all -DTOOLS_BUILD=none -DSCRIPTS=static -DMODULES=none \
+            -DAPPS_BUILD=all -DTOOLS_BUILD=none -DSCRIPTS=static -DMODULES=static \
             -DBUILD_TESTING=OFF -DUSE_COREPCH=ON -DUSE_SCRIPTPCH=ON
+          while read -r repo _; do
+            name=${repo##*/}
+            grep -Fq "Add${name//-/_}Scripts();" build/modules/gen_scriptloader/static/ModulesLoader.cpp
+          done < modules.lock
           jobs=$(nproc)
           test "$jobs" -gt 0
           cmake --build build --parallel "$jobs"
           DESTDIR="$GITHUB_WORKSPACE/stage" cmake --install build
           ccache --show-stats
       - name: Package servers, configuration templates, SQL and build provenance
-        run: bash ci/scripts/package-playbot.sh "stage$PREFIX" "$PACKAGE"
+        run: bash ci/scripts/package-playbot.sh "stage$PREFIX"
       - name: Upload Linux package and checksum
+        id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.PACKAGE }}
+          name: azerothcore-linux-x86_64-${{ env.PATCH_SET }}-${{ needs.resolve.outputs.key }}-${{ github.run_attempt }}
           path: |
             dist/*.tar.gz
             dist/*.sha256
+            dist/BUILD-MANIFEST.txt
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download this build only
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify release files
+        working-directory: dist
+        run: |
+          test -s BUILD-MANIFEST.txt
+          sha256sum azerothcore-linux-x86_64.tar.gz | diff -u azerothcore-linux-x86_64.tar.gz.sha256 -
+          grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" BUILD-MANIFEST.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_KEY: ${{ needs.resolve.outputs.key }}
+          CORE_SHA: ${{ needs.resolve.outputs.core }}
+          MODULES_LOCK: ${{ needs.resolve.outputs.modules }}
+        run: |
+          tag="v$(date -u +%Y.%m.%d)-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}-${BUILD_KEY}"
+          flags=(--latest)
+          if [[ $PATCH_SET != all ]]; then flags=(--prerelease --latest=false); fi
+          {
+            printf 'Ubuntu 24.04 x86_64 · Release · static modules · `%s`\n\n' "$PATCH_SET"
+            printf 'Core `%s` · CI `%s`\n\n' "$CORE_SHA" "$GITHUB_SHA"
+            printf '```\n%s\n```\n\n' "$MODULES_LOCK"
+            printf '[Build log](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
+          } > notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" "${flags[@]}" \
+            --title "Playbot Linux x86_64 + modules · $PATCH_SET · #$GITHUB_RUN_NUMBER" \
+            --notes-file notes.md dist/azerothcore-linux-x86_64.tar.gz \
+            dist/azerothcore-linux-x86_64.tar.gz.sha256 dist/BUILD-MANIFEST.txt
+          printf '[Download Release](%s/%s/releases/tag/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$GITHUB_STEP_SUMMARY"

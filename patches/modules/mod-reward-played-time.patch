@@ -1,0 +1,94 @@
+diff --git a/conf/reward_system.conf.dist b/conf/reward_system.conf.dist
+index 890630e9a14cfcfc8f2eae768f7f538d3bae242d..f3c19ba2969252ed9cf612fc881726f2bc0b09e6 100644
+--- a/conf/reward_system.conf.dist
++++ b/conf/reward_system.conf.dist
+@@ -16,10 +16,10 @@ RewardSystemEnable = 1
+ 
+ #
+ #    RewardTime
+-#        Description: Time in hours to reward the player
+-#        Default:     1  - (Enabled)
++#        Description: Time in minutes to reward the player
++#        Default:     15
+ #                     
+-RewardTime = 1
++RewardTime = 15
+ 
+ #
+ #    MaxRoll
+diff --git a/src/reward_system.cpp b/src/reward_system.cpp
+index fd1084846d7db1664166e01d1ddea33977f4b88e..633154cec633717a58b98f88ce5732f2f01feed3 100644
+--- a/src/reward_system.cpp
++++ b/src/reward_system.cpp
+@@ -20,27 +20,33 @@ public:
+         PLAYERHOOK_ON_BEFORE_UPDATE
+     }) {}
+ 
+-    uint32 initialTimer = (sConfigMgr->GetOption<uint32>("RewardTime", 1) * HOUR * IN_MILLISECONDS);
+-    uint32 RewardTimer = initialTimer;
++    int32 initialTimer = (sConfigMgr->GetOption<int32>("RewardTime", 15) * MINUTE * IN_MILLISECONDS);
++    int32 RewardTimer = initialTimer;
+     int32 roll;
+ 
+     void OnPlayerLogin(Player* player)  override
+     {
+-        if (sConfigMgr->GetOption<bool>("RewardSystemEnable", true) && sConfigMgr->GetOption<bool>("RewardSystem.Announce", true))
+-            ChatHandler(player->GetSession()).SendSysMessage("This server is running the |cff4CFF00Reward Time Played |rmodule.");
++        if (sConfigMgr->GetOption<bool>("RewardSystemEnable", true) && sConfigMgr->GetOption<bool>("RewardSystem.Announce", true)) {
++            ChatHandler(player->GetSession()).SendSysMessage("|cff4CFF00在线时间会奖励永恒之币作为贡献值. |r");
++        }
+     }
+ 
+     void OnPlayerBeforeUpdate(Player* player, uint32 p_time) override
+     {
+         if (sConfigMgr->GetOption<bool>("RewardSystemEnable", true))
+         {
+-            if (RewardTimer > 0)
++            if (player->isAFK())
++                return;
++
++            if (RewardTimer <= 0)
+             {
+-                if (player->isAFK())
+-                    return;
++                roll = urand(1, Max_roll);
++                // TODO: this should use a asynchronous query with a callback instead of a synchronous, blocking query
++                QueryResult result = CharacterDatabase.Query("SELECT item, quantity FROM reward_system WHERE roll = '{}'", roll);
+ 
+-                if (RewardTimer <= p_time)
++                if (!result)
+                 {
++                    ChatHandler(player->GetSession()).PSendSysMessage("[贡献值]共筑永恒世界.");
+                     roll = urand(1, Max_roll);
+                     // TODO: this should use a asynchronous query with a callback instead of a synchronous, blocking query
+                     QueryResult result = CharacterDatabase.Query("SELECT item, quantity FROM reward_system WHERE roll = '{}'", roll);
+@@ -67,10 +73,27 @@ public:
+                     ChatHandler(player->GetSession()).PSendSysMessage("[Reward System] Congratulations you have won with a roll of {}.", roll);
+ 
+                     RewardTimer = initialTimer;
++                    return;
+                 }
+-                else
+-                    RewardTimer -= p_time;
++
++                //Lets now get the item
++                do
++                {
++                    Field* fields = result->Fetch();
++                    uint32 pItem = fields[0].Get<int32>();
++                    uint32 quantity = fields[1].Get<int32>();
++
++                    // now lets add the item
++                    //player->AddItem(pItem, quantity);
++                    SendRewardToPlayer(player, pItem, quantity);
++                } while (result->NextRow());
++
++                ChatHandler(player->GetSession()).PSendSysMessage("[贡献值] 共筑永恒世界,共同守护.永恒奖章+1");
++
++                RewardTimer = initialTimer;
+             }
++            else  RewardTimer -= p_time;
++
+         }
+     }
+ 

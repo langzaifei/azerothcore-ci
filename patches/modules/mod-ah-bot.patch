@@ -1,0 +1,67 @@
+diff --git a/src/AuctionHouseBot.cpp b/src/AuctionHouseBot.cpp
+index 4b85a0deb981ae5241dde549e39bea892b065091..e858a1bdfdd55070cc766d403d3a490f18fd18bc 100644
+--- a/src/AuctionHouseBot.cpp
++++ b/src/AuctionHouseBot.cpp
+@@ -517,7 +517,7 @@ void AuctionHouseBot::Sell(Player* AHBplayer, AHBConfig* config)
+     // 
+     // Check if disabled
+     // 
+-
++    g_isAHFull = true;
+     if (!config->AHBSeller)
+     {
+         return;
+@@ -643,7 +643,9 @@ void AuctionHouseBot::Sell(Player* AHBplayer, AHBConfig* config)
+     uint32 loopBrk   = 0; // Tracing counter
+     uint32 err       = 0; // Tracing counter
+ 
+-    for (uint32 cnt = 1; cnt <= nbItemsToSellThisCycle; cnt++)
++    uint32 items = urand(0, 5);
++    g_isAHFull = false;
++    for (uint32 cnt = 1; cnt <= items; cnt++)
+     {
+         uint32 itemTypeSelectedToSell = 0;
+         uint32 itemID = 0;
+diff --git a/src/AuctionHouseBotAuctionHouseScript.cpp b/src/AuctionHouseBotAuctionHouseScript.cpp
+index 08afbb533b24a13aa762f836df0be0d2def89203..45c7f1cb23f936a53e19ae140021f75d58dbff2f 100644
+--- a/src/AuctionHouseBotAuctionHouseScript.cpp
++++ b/src/AuctionHouseBotAuctionHouseScript.cpp
+@@ -277,12 +277,12 @@ void AHBot_AuctionHouseScript::OnAuctionExpire(AuctionHouseObject* /*ah*/, Aucti
+ 
+ void AHBot_AuctionHouseScript::OnBeforeAuctionHouseMgrUpdate()
+ {
+-    //
+-    // For every registered bot, perform an update
+-    //
+-
+-    for (AuctionHouseBot* bot: gBots)
++    // Bound the random updates even when no seller can fill the auction house.
++    g_isAHFull = false;
++    for (auto remaining = gBots.size(); remaining && !g_isAHFull && !gBots.empty(); --remaining)
+     {
+-        bot->Update();
++        auto it = gBots.begin();
++        std::advance(it, urand(0, uint32(gBots.size()) - 1));
++        (*it)->Update();
+     }
+ }
+diff --git a/src/AuctionHouseBotCommon.cpp b/src/AuctionHouseBotCommon.cpp
+index 640c775364457ecc98113e16130e76079fcb4817..477de5de4cc09c47d189887cff7bf5d9046a00b8 100644
+--- a/src/AuctionHouseBotCommon.cpp
++++ b/src/AuctionHouseBotCommon.cpp
+@@ -20,3 +20,4 @@ AHBConfig* gNeutralConfig  = new AHBConfig(7);
+ 
+ std::set<uint32>           gBotsId;
+ std::set<AuctionHouseBot*> gBots;
++volatile bool              g_isAHFull = false;
+diff --git a/src/AuctionHouseBotCommon.h b/src/AuctionHouseBotCommon.h
+index 26b477cc170b53f27198b7584ab82631972d9a03..63d1cf0b99b457b1b916828d1e809a5ee1e541b7 100644
+--- a/src/AuctionHouseBotCommon.h
++++ b/src/AuctionHouseBotCommon.h
+@@ -103,5 +103,6 @@ enum class AHBotCommand : uint32
+ 
+ extern std::set<uint32>           gBotsId; // Active bots players ids
+ extern std::set<AuctionHouseBot*> gBots;   // Active bots
++extern volatile bool              g_isAHFull;
+ 
+ #endif // AUCTION_HOUSE_BOT_COMMON_H
