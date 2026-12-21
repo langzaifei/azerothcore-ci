@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CORE_REPO: langzaifei/azerothcore-wotlk
+  CORE_REPO: mod-playerbots/azerothcore-wotlk
   PATCH_SET: ${{ inputs.patches || 'all' }}
 
 jobs:
@@ -71,7 +71,7 @@ jobs:
           ref: ${{ needs.resolve.outputs.core }}
           path: src
           persist-credentials: false
-      - name: Apply core patches in order
+      - name: Apply source and flower core patches in order
         run: bash ci/scripts/apply-playbot.sh src "$PATCH_SET" > patches.sha256
       - name: Fetch pinned modules and apply their patches
         env:
@@ -143,6 +143,8 @@ jobs:
           test -s BUILD-MANIFEST.txt
           sha256sum azerothcore-linux-x86_64.tar.gz | diff -u azerothcore-linux-x86_64.tar.gz.sha256 -
           grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" BUILD-MANIFEST.txt
+          grep -Fxq "core=$CORE_REPO@${{ needs.resolve.outputs.core }}" BUILD-MANIFEST.txt
+          grep -Eq '^[0-9a-f]{64}  patches_flower/0049-playbot-server\.patch$' BUILD-MANIFEST.txt
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -156,7 +158,14 @@ jobs:
           if [[ $PATCH_SET != all ]]; then flags=(--prerelease --latest=false); fi
           {
             printf 'Ubuntu 24.04 x86_64 · Release · static modules · `%s`\n\n' "$PATCH_SET"
-            printf 'Core `%s` · CI `%s`\n\n' "$CORE_SHA" "$GITHUB_SHA"
+            printf '[Core · %s](%s/%s/commit/%s) · [CI · %s](%s/%s/commit/%s)\n\n' \
+              "$CORE_REPO" "$GITHUB_SERVER_URL" "$CORE_REPO" "$CORE_SHA" \
+              "$GH_REPO" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_SHA"
+            if [[ $PATCH_SET == all ]]; then
+              printf 'Source patches: `patches/` · custom patches: `patches_flower/`\n\n'
+            else
+              printf 'Custom patches: `patches_flower/`\n\n'
+            fi
             printf '```\n%s\n```\n\n' "$MODULES_LOCK"
             printf '[Build log](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
           } > notes.md

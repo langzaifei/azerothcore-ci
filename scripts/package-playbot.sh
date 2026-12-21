@@ -43,8 +43,8 @@ mkdir -p "$out/sql-source/modules/mod-playerbots/data/sql/playerbots/archive"
 )
 {
   echo "built_at=$(date -u +%FT%TZ)"
-  echo "core=langzaifei/azerothcore-wotlk@$(git -C src rev-parse HEAD)"
-  echo "ci=langzaifei/azerothcore-ci@$(git -C ci rev-parse HEAD)"
+  echo "core=${CORE_REPO:?}@$(git -C src rev-parse HEAD)"
+  echo "ci=${GITHUB_REPOSITORY:?}@$(git -C ci rev-parse HEAD)"
   echo "patch_set=${PATCH_SET:?}"
   echo 'modules=static'
   sed 's/^/module=/' modules.lock

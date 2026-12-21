@@ -18,8 +18,8 @@ while read -r repo branch sha; do
   if [[ $name == mod-playerbots && $PATCH_SET == all ]]; then
     patches+=(ci/patches/module/*.patch)
   fi
-  if [[ -f ci/patches/modules/$name.patch ]]; then
-    patches+=("ci/patches/modules/$name.patch")
+  if [[ -f ci/patches_flower/modules/$name.patch ]]; then
+    patches+=("ci/patches_flower/modules/$name.patch")
   fi
   for patch in "${patches[@]}"; do
     echo "Applying $patch to $name" >&2
