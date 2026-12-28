@@ -7,7 +7,7 @@ if [[ $(uname) == Darwin ]]; then
   readline=$(brew --prefix readline)
   compiler=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
     -DCMAKE_EXE_LINKER_FLAGS=-Wl,-headerpad_max_install_names
-    -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DMYSQL_ADD_INCLUDE_PATH="$mysql/include/mysql"
+    -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DMYSQL_INCLUDE_DIR="$mysql/include/mysql"
     -DMYSQL_LIBRARY="$mysql/lib/libmysqlclient.dylib" -DREADLINE_INCLUDE_DIR="$readline/include"
     -DREADLINE_LIBRARY="$readline/lib/libreadline.dylib")
 fi

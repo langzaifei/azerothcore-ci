@@ -1,4 +1,4 @@
-name: Playbot Linux x86_64
+name: Playbot Linux and macOS
 run-name: Playbot + modules · ${{ github.event_name }} · ${{ inputs.patches || 'all' }} · ${{ github.ref_name }}
 
 on:
@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.ref == 'refs/heads/ci/playbot-macos' && '["ubuntu-24.04","macos-15"]' || '["ubuntu-24.04"]') }}
+        runner: ${{ fromJSON(github.ref == 'refs/heads/ci/playbot-macos' && '["ubuntu-24.04","macos-latest"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     outputs:
@@ -148,7 +148,7 @@ jobs:
 
   test-release:
     needs: [resolve, build]
-    if: github.ref == 'refs/heads/ci/playbot-macos' && needs.build.result == 'success'
+    if: always() && github.ref == 'refs/heads/ci/playbot-macos' && needs.resolve.result == 'success'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -159,25 +159,34 @@ jobs:
           pattern: azerothcore-*-${{ needs.resolve.outputs.key }}-*
           merge-multiple: true
           path: dist
-      - name: Publish both platforms without replacing Latest
+      - name: Publish verified platforms without replacing Latest
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           CORE: ${{ needs.resolve.outputs.core }}
         run: |
+          files=()
+          platforms=()
           for arch in linux-x86_64 macos-arm64; do
-            sha256sum -c "azerothcore-$arch.tar.gz.sha256"
-          done
-          for manifest in BUILD-MANIFEST.txt BUILD-MANIFEST-macos.txt; do
+            package="azerothcore-$arch.tar.gz"
+            [[ -s $package ]] || continue
+            manifest=BUILD-MANIFEST.txt
+            if [[ $arch == macos-arm64 ]]; then manifest=BUILD-MANIFEST-macos.txt; fi
+            sha256sum "$package" | diff -u "$package.sha256" -
             grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" "$manifest"
             grep -Fxq "core=$CORE_REPO@$CORE" "$manifest"
+            files+=("$package" "$package.sha256" "$manifest")
+            platforms+=("$arch")
           done
-          diff <(grep -E '^(module=|[0-9a-f]{64} )' BUILD-MANIFEST.txt) <(grep -E '^(module=|[0-9a-f]{64} )' BUILD-MANIFEST-macos.txt)
+          test "${#platforms[@]}" -gt 0
+          if [[ ${#platforms[@]} == 2 ]]; then
+            diff <(grep -E '^(module=|[0-9a-f]{64} )' BUILD-MANIFEST.txt) <(grep -E '^(module=|[0-9a-f]{64} )' BUILD-MANIFEST-macos.txt)
+          fi
           gh release create "test-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Playbot test · macOS arm64 + Ubuntu 24.04 x86_64 · #$GITHUB_RUN_NUMBER" \
+            --title "Playbot test · ${platforms[*]} · #$GITHUB_RUN_NUMBER" \
             --notes "Core $CORE · $PATCH_SET · https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            *.tar.gz *.sha256 *.txt
+            "${files[@]}"
 
   release:
     needs: [resolve, build]
