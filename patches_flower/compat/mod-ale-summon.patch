@@ -1,0 +1,10 @@
+diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
+--- a/src/LuaEngine/methods/PlayerMethods.h
++++ b/src/LuaEngine/methods/PlayerMethods.h
+@@ -2271,5 +2271,5 @@
+         Unit* summoner = ALE::CHECKOBJ<Unit>(L, 2);
+
+-        player->SetSummonPoint(summoner);
++        player->SetSummonPoint(summoner->GetMapId(), summoner->GetPositionX(), summoner->GetPositionY(), summoner->GetPositionZ());
+
+         WorldPacket data(SMSG_SUMMON_REQUEST, 8 + 4 + 4);

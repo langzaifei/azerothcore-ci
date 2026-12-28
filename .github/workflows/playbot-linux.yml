@@ -82,7 +82,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends cmake ninja-build clang-18 ccache \
+          sudo apt-get install -y --no-install-recommends git python3 cmake ninja-build clang-18 ccache \
             libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev zlib1g-dev
       - name: Cache compiler output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -91,22 +91,15 @@ jobs:
           key: playbot-noble-clang18-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: playbot-noble-clang18-
       - name: Build and install core with static modules
+        shell: bash
         run: |
-          cmake -S src -B build -G Ninja \
-            -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-18 -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DAPPS_BUILD=all -DTOOLS_BUILD=none -DSCRIPTS=static -DMODULES=static \
-            -DBUILD_TESTING=OFF -DUSE_COREPCH=ON -DUSE_SCRIPTPCH=ON
-          while read -r repo _; do
-            name=${repo##*/}
-            grep -Fq "Add${name//-/_}Scripts();" build/modules/gen_scriptloader/static/ModulesLoader.cpp
-          done < modules.lock
-          jobs=$(nproc)
-          test "$jobs" -gt 0
-          cmake --build build --parallel "$jobs"
-          DESTDIR="$GITHUB_WORKSPACE/stage" cmake --install build
-          ccache --show-stats
+          if ! bash ci/scripts/build-playbot.sh 2>&1 | tee build.log; then
+            # Keep the first compiler diagnostics visible in the Checks API.
+            grep -m5 -E 'error:|CMake Error|undefined reference|fatal error' build.log | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done || true
+            exit 1
+          fi
       - name: Package servers, configuration templates, SQL and build provenance
         run: bash ci/scripts/package-playbot.sh "stage$PREFIX"
       - name: Upload Linux package and checksum
@@ -144,7 +137,10 @@ jobs:
           sha256sum azerothcore-linux-x86_64.tar.gz | diff -u azerothcore-linux-x86_64.tar.gz.sha256 -
           grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" BUILD-MANIFEST.txt
           grep -Fxq "core=$CORE_REPO@${{ needs.resolve.outputs.core }}" BUILD-MANIFEST.txt
-          grep -Eq '^[0-9a-f]{64}  patches_flower/0049-playbot-server\.patch$' BUILD-MANIFEST.txt
+          for patch in 0049-playbot-server 0050-azerothcore-zulaman-reborn 0051-zulaman-reborn-scripts \
+                       module/0052-playerbots-zulaman-reborn module/mod-zulaman-reborn; do
+            grep -Eq "^[0-9a-f]{64}  patches_flower/${patch}\\.patch$" BUILD-MANIFEST.txt
+          done
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -166,6 +162,7 @@ jobs:
             else
               printf 'Custom patches: `patches_flower/`\n\n'
             fi
+            printf '[Zul’Aman 10H setup](%s/%s/blob/%s/patches_flower/README.md) · Manual SQL in `sql/mod-zulaman-reborn/`\n\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_SHA"
             printf '```\n%s\n```\n\n' "$MODULES_LOCK"
             printf '[Build log](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
           } > notes.md

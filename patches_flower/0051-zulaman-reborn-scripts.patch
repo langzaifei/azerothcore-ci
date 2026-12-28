@@ -1,0 +1,1040 @@
+Subject: [ZA10] 祖阿曼副本脚本
+
+敲锣、救援和重开，六首领的阶段、技能、狂暴与持续承伤。
+依赖模块 src 下的副本规则、路线、风暴与坦克逻辑。
+Apply in the AzerothCore checkout. Requires mod-zulaman-reborn.
+
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp
+@@ -16,6 +16,14 @@
+  */
+ 
+ #include "InstanceMapScript.h"
++#include "ZA25.h"
++#include "GameTime.h"
++#include "ZA25Rules.h"
++#include "ObjectMgr.h"
++#include "CreatureAI.h"
++#include "Log.h"
++#include <vector>
++
+ #include "InstanceScript.h"
+ #include "Player.h"
+ #include "TemporarySummon.h"
+@@ -118,8 +126,16 @@
+             StorePersistentData(DATA_TIMED_RUN, 0);
+         }
+ 
++        #include "ZA25Run.inc"
++        #include "ZA10Route.inc"
++
+         void OnPlayerEnter(Player* /*player*/) override
+         {
++            if (ZA25::Active(instance))
++            {
++                ResumeRescue();
++                return;
++            }
+             if (!scheduler.IsGroupScheduled(GROUP_TIMED_RUN) && GetPersistentData(DATA_TIMED_RUN))
+                 DoAction(ACTION_START_TIMED_RUN);
+         }
+@@ -128,10 +144,14 @@
+         {
+             switch (creature->GetEntry())
+             {
++                case 23834:
++                    if (ZA25::Active(instance) && (creature->GetSpawnId() == 89122 || creature->GetSpawnId() == 89123))
++                        _watchHawks = true;
++                    break;
+                 case NPC_AMANISHI_GUARDIAN:
+                 case NPC_AMANISHI_SAVAGE:
+                     if (creature->GetPositionY() >= 1500.0f) // gate
+-                        creature->SetImmuneToAll(true);
++                        creature->SetImmuneToAll(!ZA25::Active(instance) || !GetPersistentData(DATA_TIMED_RUN));
+                     break;
+                 // Akil'zon gauntlet
+                 case NPC_AMANISHI_TEMPEST:
+@@ -155,6 +175,8 @@
+         void OnGameObjectCreate(GameObject* go) override
+         {
+             InstanceScript::OnGameObjectCreate(go);
++            if (ZA25::Active(instance) && GetPersistentData(DATA_TIMED_RUN) && go->GetEntry() == GO_MASSIVE_GATE)
++                go->SetGoState(GO_STATE_ACTIVE);
+ 
+             if (go->GetEntry() == GO_GATE_HEXLORD)
+                 CheckInstanceStatus(go);
+@@ -172,6 +194,13 @@
+         {
+             if (actionId == ACTION_START_TIMED_RUN)
+             {
++                if (ZA25::Active(instance))
++                {
++                    if (!GetPersistentData(DATA_TIMED_RUN))
++                        StorePersistentData(DATA_TIMED_RUN, ZA25::cfg.timed ? uint32(GameTime::GetGameTime().count()) + 60 * ZA25::cfg.minutes : 1u);
++                    ResumeRescue();
++                    return;
++                }
+                 if (uint32 timer = GetPersistentData(DATA_TIMED_RUN))
+                 {
+                     DoUpdateWorldState(WORLD_STATE_ZUL_AMAN_SHOW_TIMER, 1);
+@@ -224,13 +253,24 @@
+ 
+         void StartAkilzonGauntlet()
+         {
++            if (ZA25::Active(instance))
++            {
++                if (_akilzonGauntlet != NOT_STARTED || GetBossState(DATA_AKILZON) == DONE)
++                    return;
++                instance->LoadGrid(302.2f, 1385.7f);
++                if (!LiveSpawn(89283, NPC_AMANISHI_TEMPEST))
++                    return;
++                _emptyChecks = 0;
++                LOG_INFO("server.za25", "ZA10 gauntlet start: instance={}", instance->GetInstanceId());
++            }
+             _akilzonGauntlet = IN_PROGRESS;
+             for (ObjectGuid const& guid : AkilzonTrash)
+                 if (Creature* creature = instance->GetCreature(guid))
+                     switch (creature->GetEntry())
+                     {
+                         case NPC_EAGLE_TRASH_AGGRO_TRIGGER:
+-                            creature->DisappearAndDie();
++                            if (!ZA25::Active(instance))
++                                creature->DisappearAndDie();
+                             break;
+                         case NPC_AMANISHI_LOOKOUT:
+                         case NPC_AMANISHI_TEMPEST:
+@@ -243,6 +283,19 @@
+ 
+         void ResetAkilzonGauntlet()
+         {
++            if (ZA25::Active(instance))
++            {
++                if (_akilzonGauntlet != IN_PROGRESS)
++                    return;
++                _akilzonGauntlet = NOT_STARTED;
++                _emptyChecks = 0;
++                if (Creature* tempest = LiveSpawn(89283, NPC_AMANISHI_TEMPEST))
++                    tempest->AI()->DoAction(ACTION_RESET_AKILZON_GAUNTLET);
++                if (Creature* lookout = LiveSpawn(89281, NPC_AMANISHI_LOOKOUT))
++                    lookout->DespawnOrUnsummon(0s, 1s);
++                RestoreRouteSpawns(false);
++                return;
++            }
+             _akilzonGauntlet = NOT_STARTED;
+             for (ObjectGuid guid : AkilzonTrash)
+                 if (Creature* creature = instance->GetCreature(guid))
+@@ -262,6 +315,12 @@
+             Creature* creature = unit->ToCreature();
+             if (!creature)
+                 return;
++            if (ZA25::Active(instance))
++            {
++                if (creature->GetGUID() == _trainer)
++                    _trainerDefeated = true;
++                return;
++            }
+ 
+             switch (creature->GetEntry())
+             {
+@@ -274,8 +333,17 @@
+             }
+         }
+ 
++        void OnCreatureRemove(Creature* creature) override
++        {
++            if (ZA25::Active(instance))
++                AkilzonTrash.erase(creature->GetGUID());
++            InstanceScript::OnCreatureRemove(creature);
++        }
++
+         void OnCreatureEvade(Creature* creature) override
+         {
++            if (ZA25::Active(instance))
++                return; // Only the route-wide wipe check may reset this event.
+             switch (creature->GetEntry())
+             {
+                 case NPC_AMANISHI_TEMPEST:
+@@ -294,9 +362,16 @@
+             if (!InstanceScript::SetBossState(type, state))
+                 return false;
+ 
++            // Also repair a stale hatchery on the first pull after an instance reload.
++            if (ZA25::Active(instance) && type == DATA_JANALAI &&
++                (state == FAIL || state == NOT_STARTED || state == IN_PROGRESS))
++                RestoreRouteSpawns(true);
++
+             if (state == DONE)
+             {
+-                switch (type)
++                if (ZA25::Active(instance) && type <= DATA_HALAZZI)
++                    Rescue(type);
++                else switch (type)
+                 {
+                     case DATA_NALORAKK:
+                         if (uint32 timer = GetPersistentData(DATA_TIMED_RUN))
+@@ -324,7 +399,7 @@
+                         break;
+                 }
+ 
+-                if (GetPersistentData(DATA_TIMED_RUN) && AllBossesDone({ DATA_NALORAKK, DATA_AKILZON, DATA_JANALAI, DATA_HALAZZI }))
++                if (!ZA25::Active(instance) && GetPersistentData(DATA_TIMED_RUN) && AllBossesDone({ DATA_NALORAKK, DATA_AKILZON, DATA_JANALAI, DATA_HALAZZI }))
+                 {
+                     StorePersistentData(DATA_TIMED_RUN, 0);
+                     DoUpdateWorldState(WORLD_STATE_ZUL_AMAN_SHOW_TIMER, 0);
+@@ -363,6 +438,8 @@
+         void Update(uint32 diff) override
+         {
+             scheduler.Update(diff);
++            if (ZA25::Active(instance))
++                UpdateHeroicRoute(diff);
+         }
+ 
+         private:
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp
+@@ -16,6 +16,9 @@
+  */
+ 
+ #include "CreatureScript.h"
++#include "ZA25.h"
++#include "ZA25Rules.h"
++
+ #include "PassiveAI.h"
+ #include "Player.h"
+ #include "ScriptedCreature.h"
+@@ -301,6 +304,7 @@
+         if (!creature->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
+             return true;
+ 
++        #include "ZA25Hostage.inc"
+         creature->RemoveNpcFlag(UNIT_NPC_FLAG_GOSSIP);
+ 
+         if (InstanceScript* instance = creature->GetInstanceScript())
+@@ -434,8 +438,11 @@
+                     creature->SetInCombatWithZone();
+                 }
+             });
+-            _instance->StorePersistentData(DATA_TIMED_RUN, 21);
+-            _instance->DoAction(ACTION_START_TIMED_RUN);
++            if (!ZA25::Active(me))
++            {
++                _instance->StorePersistentData(DATA_TIMED_RUN, 21);
++                _instance->DoAction(ACTION_START_TIMED_RUN);
++            }
+             me->DespawnOrUnsummon(3min+30s, 0s);
+         }
+     }
+@@ -444,6 +451,12 @@
+     {
+         if (action == ACTION_COMPLETE_GONG_RITUAL)
+         {
++            if (ZA25::Active(me))
++            {
++                if (_phase != PHASE_GONG || _instance->GetPersistentData(DATA_TIMED_RUN))
++                    return;
++                _instance->DoAction(ACTION_START_TIMED_RUN);
++            }
+             me->GetMap()->ToInstanceMap()->PermBindAllPlayers();
+             _phase = PHASE_GATE_CLOSED;
+             me->RemoveAura(SPELL_BANGING_THE_GONG);
+@@ -465,6 +478,23 @@
+             gate->AllowSaveToDB(true);
+             gate->SetGoState(GO_STATE_ACTIVE);
+         }
++        // Keep the spear cinematic. A missing throw or interrupted waypoint must not lock the gate pack.
++        if (ZA25::Active(me))
++            scheduler.Schedule(10s, [this](TaskContext)
++            {
++                for (uint32 entry : { NPC_AMANISHI_GUARDIAN, NPC_AMANISHI_SAVAGE })
++                {
++                    std::list<Creature*> pack;
++                    me->GetCreatureListWithEntryInGrid(pack, entry, 125.0f);
++                    for (Creature* mob : pack)
++                        if (mob->IsAlive() && mob->GetPositionY() >= 1500.0f && !mob->IsInCombat())
++                        {
++                            mob->SetImmuneToAll(false);
++                            mob->SetReactState(REACT_AGGRESSIVE);
++                            mob->SetInCombatWithZone();
++                        }
++                }
++            });
+         std::list<Creature*> targetList;
+         GetCreatureListWithEntryInGrid(targetList, me, NPC_AMANISHI_GUARDIAN, 26.0f);
+         if (!targetList.empty())
+@@ -586,6 +616,8 @@
+         if (!who->IsWithinLOSInMap(me))
+             return;
+ 
++        if (ZA25::Active(me) && (!player->IsAlive() || player->IsBeingTeleported() || player->HasAuraType(SPELL_AURA_FEIGN_DEATH)))
++            return;
+         if (_instance->GetData(TYPE_AKILZON_GAUNTLET) == NOT_STARTED)
+             _instance->SetData(TYPE_AKILZON_GAUNTLET, IN_PROGRESS);
+     }
+@@ -617,7 +649,7 @@
+ 
+     void MoveInLineOfSight(Unit* who) override
+     {
+-        if (who->GetLevel() > 70)
++        if (!ZA25::Active(me) && who->GetLevel() > 70)
+             return;
+ 
+         if (!me->IsWithinDist(who, me->GetAggroRange(who), false))
+@@ -627,6 +659,8 @@
+         if (!player || player->IsGameMaster())
+             return;
+ 
++        if (ZA25::Active(me) && (!player->IsAlive() || player->IsBeingTeleported() || player->HasAuraType(SPELL_AURA_FEIGN_DEATH)))
++            return;
+         if (_instance->GetData(TYPE_AKILZON_GAUNTLET) == NOT_STARTED)
+             _instance->SetData(TYPE_AKILZON_GAUNTLET, IN_PROGRESS);
+     }
+@@ -672,6 +706,8 @@
+     void JustDied(Unit* killer) override
+     {
+         ScriptedAI::JustDied(killer);
++        if (ZA25::Active(me))
++            Reset();
+         _instance->SetData(TYPE_AKILZON_GAUNTLET, DONE);
+     }
+ 
+@@ -685,17 +721,24 @@
+ 
+-    void SummonedCreatureEvade(Creature* /*summon*/) override
++    void SummonedCreatureEvade(Creature* summon) override
+     {
+-        EnterEvadeMode(EVADE_REASON_OTHER);
++        if (!ZA25::Active(me))
++            EnterEvadeMode(EVADE_REASON_OTHER);
++        else if (summon)
++            summon->DespawnOrUnsummon(1s);
+     }
+ 
+     void EnterEvadeMode(EvadeReason why) override
+     {
+         ScriptedAI::EnterEvadeMode(why);
+         scheduler.CancelAll();
++        if (ZA25::Active(me) && _instance->GetData(TYPE_AKILZON_GAUNTLET) == IN_PROGRESS)
++            ScheduleEvents();
+     }
+ 
+     void ScheduleEvents()
+     {
++        if (ZA25::Active(me))
++            scheduler.CancelGroup(GROUP_AKILZON_GAUNTLET);
+         scheduler.Schedule(29s, 53s, GROUP_AKILZON_GAUNTLET, [this](TaskContext context)
+         {
+             for (uint8 i = 0; i < 5; ++i)
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include "CellImpl.h"
++#include "ZA25.h"
++#include "ZA10Pressure.h"
+ #include "CreatureScript.h"
+ #include "GridNotifiers.h"
+ #include "GridNotifiersImpl.h"
+@@ -107,6 +109,8 @@
+             _active = false;
+         }
+     }
++
++#include "ZA10Riders.inc"
+ 
+     void MoveInLineOfSight(Unit* who) override
+     {
+@@ -154,12 +158,18 @@
+                                 _waveList.clear();
+                                 Talk(SAY_RUN_AWAY);
+                                 me->GetMotionMaster()->MoveWaypoint(me->GetEntry()*100+2, false);
++                                _phase = PHASE_SEND_GUARDS_3;
++                                if (ZA25::Active(me))
++                                {
++                                    _introScheduler.CancelGroup(GROUP_CHECK_EVADE);
++                                    AwaitRiders(false);
++                                    return;
++                                }
+                                 _introScheduler.Schedule(6s, [this](TaskContext)
+                                 {
+                                     me->SetFacingTo(1.54f);
+                                     _active = true;
+                                 });
+-                                _phase = PHASE_SEND_GUARDS_3;
+                             }
+                         context.Repeat(5s);
+                     });
+@@ -223,10 +233,31 @@
+         BossAI::MoveInLineOfSight(who);
+     }
+ 
++#include "ZA10Nalorakk.inc"
++
++    ZA25::TankClock _tankClock;
++
+     void JustEngagedWith(Unit* who) override
+     {
++        _tankClock = {};
+         BossAI::JustEngagedWith(who);
+         Talk(SAY_AGGRO);
++        if (ZA25::Active(me))
++        {
++            RebornTroll();
++            scheduler.Schedule(6s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++            {
++                if (!_roarWindow && !_surgeWindow)
++                    ZA25::PulseRaid(me, cycle);
++                context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
++            });
++            scheduler.Schedule(6min, GROUP_BERSERK, [this](TaskContext)
++            {
++                Talk(SAY_BERSERK);
++                DoCastSelf(SPELL_BERSERK, true);
++            });
++            return;
++        }
+         scheduler.Schedule(15s, 20s, GROUP_HUMAN, [this](TaskContext context)
+         {
+             Talk(SAY_SURGE);
+@@ -263,6 +294,9 @@
+             scheduler.CancelGroup(GROUP_BEAR);
+             _bearForm = false;
+ 
++            if (ZA25::Active(me))
++                return RebornTroll();
++
+             me->SetCanDualWield(true);
+ 
+             scheduler.Schedule(15s, 20s, GROUP_HUMAN, [this](TaskContext context)
+@@ -296,6 +330,8 @@
+             _bearForm = true;
+ 
+             me->SetCanDualWield(false);
++            if (ZA25::Active(me))
++                return RebornBear();
+ 
+             scheduler.Schedule(4s, 26s, GROUP_BEAR, [this](TaskContext context)
+             {
+@@ -327,6 +363,7 @@
+     void UpdateAI(uint32 diff) override
+     {
+         _introScheduler.Update(diff);
++        _tankClock.Update(me, diff);
+         BossAI::UpdateAI(diff);
+     }
+ 
+@@ -360,7 +397,7 @@
+     uint8 _phase;
+     bool _ranIntro;
+     bool _active;
+-    bool _bearForm;
++    bool _bearForm = false;
+     TaskScheduler _introScheduler;
+     std::list<Creature *> _waveList;
+ };
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp
+@@ -16,6 +16,15 @@
+  */
+ 
+ #include "Cell.h"
++#include "ZA25.h"
++#include "ZA10Pressure.h"
++#include "ZA25Storm.h"
++#include "Spell.h"
++#include "SpellMgr.h"
++#include "Log.h"
++#include "MoveSplineInit.h"
++#include "Containers.h"
++#include "Player.h"
+ #include "CreatureScript.h"
+ #include "GridNotifiers.h"
+ #include "GridNotifiersImpl.h"
+@@ -29,6 +38,7 @@
+ 
+ enum Spells
+ {
++    SPELL_CHAIN_LIGHTNING       = 59517,
+     SPELL_STATIC_DISRUPTION     = 43622,
+     SPELL_STATIC_VISUAL         = 45265,
+     SPELL_CALL_LIGHTNING        = 43661, // Missing timer
+@@ -65,8 +75,12 @@
+ {
+     boss_akilzon(Creature* creature) : BossAI(creature, DATA_AKILZON), _isRaining(false) { }
+ 
++    #include "ZA25Akilzon.inc"
++
+     void Reset() override
+     {
++        if (ZA25::Active(me))
++            EndStorm();
+         _Reset();
+ 
+         _targetGUID.Clear();
+@@ -78,9 +92,24 @@
+         me->m_Events.KillAllEvents(false);
+     }
+ 
++    ZA25::TankClock _tankClock;
++
++    void UpdateAI(uint32 diff) override
++    {
++        _tankClock.Update(me, diff);
++        BossAI::UpdateAI(diff);
++    }
++
+     void JustEngagedWith(Unit* who) override
+     {
++        _tankClock = {};
+         _JustEngagedWith(who);
++        if (ZA25::Active(me))
++        {
++            BeginTempest();
++            Talk(SAY_AGGRO);
++            return;
++        }
+ 
+         scheduler.Schedule(10s, 20s, GROUP_STATIC_DISRUPTION, [this](TaskContext context)
+         {
+@@ -158,6 +187,11 @@
+ 
+     void JustDied(Unit* /*killer*/) override
+     {
++        if (ZA25::Active(me))
++        {
++            EndStorm();
++            SetWeather(WEATHER_STATE_FINE, 0.0f);
++        }
+         Talk(SAY_DEATH);
+         _JustDied();
+         me->m_Events.KillAllEvents(false);
+@@ -185,12 +219,19 @@
+     {
+         if (actionId == ACTION_STORM_EXPIRE)
+         {
++            if (ZA25::Active(me))
++            {
++                if (!_cycloneGUID)
++                    return;
++                _cycloneGUID.Clear();
++            }
+             scheduler.DelayGroup(GROUP_STATIC_DISRUPTION, 3s);
+             me->m_Events.AddEventAtOffset([&] {
+-                SummonEagles();
++                if (!ZA25::Active(me) || (me->IsAlive() && me->IsEngaged() && me->GetVictim()))
++                    SummonEagles();
+             }, 5s);
+ 
+-            me->InterruptNonMeleeSpells(false);
++            me->InterruptNonMeleeSpells(false, ZA25::Active(me) ? SPELL_ELECTRICAL_STORM : 0);
+ 
+             SetWeather(WEATHER_STATE_FINE, 0.0f);
+             _isRaining = false;
+@@ -206,8 +247,10 @@
+ 
+         for (uint8 i = 0; i < 8; ++i)
+         {
++            if (ZA25::Active(me) && i >= 4)
++                break;
+             Unit* bird = ObjectAccessor::GetUnit(*me, _birdGUIDs[i]);
+-            if (!bird) //they despawned on die
++            if (!bird || (ZA25::Active(me) && !bird->IsAlive()))
+             {
+                 if (Unit* target = SelectTarget(SelectTargetMethod::Random, 0))
+                 {
+@@ -220,6 +263,8 @@
+                 ;
+                 if (Creature* creature = me->SummonCreature(NPC_SOARING_EAGLE, x, y, z, 0, TEMPSUMMON_CORPSE_DESPAWN, 0))
+                 {
++                    if (ZA25::Active(me))
++                        creature->SetDisableGravity(true);
+                     creature->AddThreat(me->GetVictim(), 1.0f);
+                     creature->AI()->AttackStart(me->GetVictim());
+                     _birdGUIDs[i] = creature->GetGUID();
+@@ -239,12 +284,22 @@
+ {
+     npc_akilzon_eagle(Creature* creature) : ScriptedAI(creature) { }
+ 
++    void AttackStart(Unit* target) override
++    {
++        if (ZA25::Active(me))
++            AttackStartNoMove(target);
++        else
++            ScriptedAI::AttackStart(target);
++    }
++
++    uint32 flightTimeout = 0;
+     uint32 EagleSwoop_Timer;
+     bool arrived;
+     ObjectGuid TargetGUID;
+ 
+     void Reset() override
+     {
++        flightTimeout = 0;
+         EagleSwoop_Timer = urand(5000, 10000);
+         arrived = true;
+         TargetGUID.Clear();
+@@ -258,13 +313,16 @@
+ 
+     void MoveInLineOfSight(Unit* /*who*/) override { }
+ 
+-    void MovementInform(uint32, uint32) override
+-    {
++    void MovementInform(uint32 type, uint32 point) override
++    {
++        if (ZA25::Active(me) && (type != POINT_MOTION_TYPE || point != 568 || arrived))
++            return;
+         arrived = true;
+         if (TargetGUID)
+         {
+             if (Unit* target = ObjectAccessor::GetUnit(*me, TargetGUID))
+-                DoCast(target, SPELL_EAGLE_SWOOP, true);
++                if (!ZA25::Active(me) || (target->IsAlive() && !target->HasAura(SPELL_ELECTRICAL_STORM) && me->GetExactDist2d(target) < 6.0f))
++                    DoCast(target, SPELL_EAGLE_SWOOP, true);
+             TargetGUID.Clear();
+             me->SetSpeed(MOVE_RUN, 1.2f);
+             EagleSwoop_Timer = urand(5000, 10000);
+@@ -273,6 +331,17 @@
+ 
+     void UpdateAI(uint32 diff) override
+     {
++        if (ZA25::Active(me) && !arrived)
++        {
++            if (flightTimeout <= diff)
++            {
++                TargetGUID.Clear();
++                arrived = true;
++                EagleSwoop_Timer = 2000;
++            }
++            else
++                flightTimeout -= diff;
++        }
+         if (EagleSwoop_Timer <= diff)
+             EagleSwoop_Timer = 0;
+         else
+@@ -280,7 +349,9 @@
+ 
+         if (arrived)
+         {
+-            if (Unit* target = SelectTarget(SelectTargetMethod::Random, 0))
++            Unit* target = ZA25::Active(me) ? SelectTarget(SelectTargetMethod::Random, 0, 80.0f, true, true, -int32(SPELL_ELECTRICAL_STORM))
++                                            : SelectTarget(SelectTargetMethod::Random, 0);
++            if (target)
+             {
+                 float x, y, z;
+                 if (EagleSwoop_Timer)
+@@ -298,7 +369,16 @@
+                     me->SetSpeed(MOVE_RUN, 5.0f);
+                     TargetGUID = target->GetGUID();
+                 }
+-                me->GetMotionMaster()->MovePoint(0, x, y, z);
++                if (ZA25::Active(me))
++                {
++                    flightTimeout = 8000;
++                    if (!me->IsLevitating())
++                        me->SetDisableGravity(true);
++                    me->GetMotionMaster()->MovePoint(568, x, y, z, FORCED_MOVEMENT_NONE,
++                        TargetGUID ? 32.0f : 12.0f, 0.0f, false);
++                }
++                else
++                    me->GetMotionMaster()->MovePoint(0, x, y, z);
+                 arrived = false;
+             }
+         }
+@@ -315,14 +395,12 @@
+         return GetCaster() && GetCaster()->IsCreature();
+     }
+ 
+-    void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
+-    {
+-        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE)
+-            GetCaster()->ToCreature()->AI()->DoAction(ACTION_STORM_EXPIRE);
+-    }
++    #include "ZA25StormAura.inc"
+ 
+     void Register() override
+     {
++        OnEffectPeriodic += AuraEffectPeriodicFn(spell_electrial_storm::OnPulse, EFFECT_1, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
++        AfterEffectApply += AuraEffectApplyFn(spell_electrial_storm::OnApply, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+         AfterEffectRemove += AuraEffectRemoveFn(spell_electrial_storm::OnRemove, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
+     }
+ };
+@@ -334,7 +412,10 @@
+ 
+     void FilterTargets(std::list<WorldObject*>& targets)
+     {
+-        targets.remove_if(Acore::UnitAuraCheck(true, SPELL_ELECTRICAL_STORM_AREA));
++        if (ZA25::Active(GetCaster()) && GetCaster()->HasAura(SPELL_ELECTRICAL_STORM))
++            targets.remove_if([this](WorldObject* object) { return GetCaster()->GetExactDist2d(object) <= ZA25::Storm::EyeRadius; });
++        else
++            targets.remove_if(Acore::UnitAuraCheck(true, SPELL_ELECTRICAL_STORM_AREA));
+     }
+ 
+     void HandleDamageCalc(SpellEffIndex /*effIndex*/)
+@@ -342,7 +423,10 @@
+         if (Aura* aura = GetCaster()->GetAura(SPELL_ELECTRICAL_STORM))
+         {
+             uint8 multiplier = aura->GetEffect(EFFECT_1)->GetTickNumber();
+-            SetHitDamage(GetHitDamage() * multiplier);
++            if (ZA25::Active(GetCaster()))
++                SetHitDamage(ZA25::Storm::Damage(GetHitDamage(), multiplier, ZA25::cfg.bossSpells));
++            else
++                SetHitDamage(GetHitDamage() * multiplier);
+         }
+     }
+ 
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp
+@@ -16,6 +16,9 @@
+  */
+ 
+ #include "CellImpl.h"
++#include "ZA25.h"
++#include "ZA10Pressure.h"
++
+ #include "CreatureScript.h"
+ #include "GridNotifiers.h"
+ #include "GridNotifiersImpl.h"
+@@ -125,7 +128,9 @@
+     void Reset() override
+     {
+         BossAI::Reset();
+-        HatchAllEggs(HATCH_RESET);
++        // ZA10 restores the original database spawns through the instance respawn index.
++        if (!ZA25::Active(me))
++            HatchAllEggs(HATCH_RESET);
+         _isBombing = false;
+         _isFlameBreathing = false;
+ 
+@@ -177,14 +182,40 @@
+         }
+     }
+ 
++    ZA25::TankClock _tankClock;
++
++    void UpdateAI(uint32 diff) override
++    {
++        _tankClock.Update(me, diff);
++        BossAI::UpdateAI(diff);
++    }
++
+     void JustEngagedWith(Unit* who) override
+     {
++        _tankClock = {};
+         BossAI::JustEngagedWith(who);
+         Talk(SAY_AGGRO);
++        if (ZA25::Active(me))
++            scheduler.Schedule(4s, [this](TaskContext)
++            {
++                std::list<Creature*> eggs;
++                me->GetCreaturesWithEntryInRange(eggs, 100.f, NPC_EGG);
++                unsigned alive = 0;
++                for (Creature* egg : eggs)
++                    alive += egg->IsAlive();
++                LOG_INFO("server.za25", "ZA10 hatchery: instance={} alive={}", me->GetInstanceId(), alive);
++            });
++        if (ZA25::Active(me))
++            scheduler.Schedule(7s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++            {
++                if (!_isBombing && !_isFlameBreathing)
++                    ZA25::PulseRaid(me, cycle);
++                context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
++            });
+         //schedule abilities
+         ScheduleTimedEvent(30s, [&]{
+             StartBombing();
+-        }, 20s, 40s);
++        }, ZA25::Active(me) ? 26s : 20s, ZA25::Active(me) ? 32s : 40s);
+ 
+         scheduler.Schedule(10s, GROUP_HATCHING, [this](TaskContext context)
+         {
+@@ -235,7 +266,7 @@
+         me->m_Events.AddEventAtOffset([&] {
+             Talk(SAY_BERSERK);
+             DoCastSelf(SPELL_BERSERK);
+-        }, 10min);
++        }, ZA25::Active(me) ? 7min : 10min);
+     }
+ 
+     void SetData(uint32 index, uint32 data) override
+@@ -327,6 +358,11 @@
+         //DoCast(Temp, SPELL_SUMMON_PLAYERS, true) // core bug, spell does not work if too far
+         ThrowBombs();
+ 
++        if (ZA25::Active(me))
++            scheduler.Schedule(8s, [this](TaskContext)
++            {
++                me->TextEmote("火焰炸弹将在三秒后引爆！", nullptr, true);
++            });
+         scheduler.Schedule(11s, [this](TaskContext)
+         {
+             Boom();
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp
+@@ -16,6 +16,9 @@
+  */
+ 
+ #include "CreatureScript.h"
++#include "ZA25.h"
++#include "ZA10Pressure.h"
++
+ #include "ScriptedCreature.h"
+ #include "SpellInfo.h"
+ #include "zulaman.h"
+@@ -97,14 +100,30 @@
+         SetInvincibility(true);
+     }
+ 
++    ZA25::TankClock _tankClock;
++
++    void UpdateAI(uint32 diff) override
++    {
++        _tankClock.Update(me, diff);
++        BossAI::UpdateAI(diff);
++    }
++
+     void JustEngagedWith(Unit* who) override
+     {
++        _tankClock = {};
+         BossAI::JustEngagedWith(who);
+         Talk(SAY_AGGRO);
+-        ScheduleUniqueTimedEvent(10min, [&]
++        ScheduleUniqueTimedEvent(ZA25::Active(me) ? 7min : 10min, [&]
+         {
+             DoCastSelf(SPELL_BERSERK, true);
+         }, EVENT_BERSERK);
++        if (ZA25::Active(me))
++            scheduler.Schedule(7s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++            {
++                if (_phase == PHASE_LYNX || _phase == PHASE_HUMAN || _phase == PHASE_ENRAGE)
++                    ZA25::PulseRaid(me, cycle);
++                context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
++            });
+         EnterPhase(PHASE_LYNX);
+     }
+ 
+@@ -120,7 +139,7 @@
+         }
+         else if (_phase == PHASE_HUMAN)
+         {
+-            if (me->HealthBelowPctDamaged(20, damage))
++            if ((!ZA25::Active(me) || me->GetEntry() == NPC_HALAZZI_TROLL) && me->HealthBelowPctDamaged(20, damage))
+                 EnterPhase(PHASE_MERGE);
+         }
+     }
+@@ -128,7 +147,11 @@
+     void SpellHit(Unit*, SpellInfo const* spell) override
+     {
+         if (spell->Id == SPELL_TRANSFORM_DUMMY)
++        {
+             me->UpdateEntry(NPC_HALAZZI_TROLL);
++            if (ZA25::Active(me))
++                me->SetFullHealth();
++        }
+     }
+ 
+     void JustSummoned(Creature* summon) override
+@@ -213,7 +236,7 @@
+                 }).Schedule(12s, GROUP_HUMAN, [this](TaskContext context)
+                 {
+                     DoCastSelf(SPELL_SUMMON_TOTEM);
+-                    context.Repeat(20s);
++                    context.Repeat(ZA25::Active(me) ? 12s : 20s);
+                 });
+                 break;
+             case PHASE_MERGE:
+@@ -243,7 +266,7 @@
+                                     scheduler.Schedule(12s, GROUP_LYNX, [this](TaskContext context)
+                                     {
+                                         DoCastSelf(SPELL_SUMMON_TOTEM);
+-                                        context.Repeat(20s);
++                                        context.Repeat(ZA25::Active(me) ? 12s : 20s);
+                                     });
+                                 }
+                             }
+@@ -267,7 +290,7 @@
+ 
+     void DoAction(int32 actionId) override
+     {
+-        if (actionId == ACTION_MERGE)
++        if (actionId == ACTION_MERGE && (!ZA25::Active(me) || _phase == PHASE_HUMAN))
+             EnterPhase(PHASE_MERGE);
+     }
+ 
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp
+@@ -16,6 +16,9 @@
+  */
+ 
+ #include "CreatureScript.h"
++#include "ZA25.h"
++#include "ZA10Pressure.h"
++
+ #include "ScriptedCreature.h"
+ #include "SpellAuraEffects.h"
+ #include "SpellScript.h"
+@@ -270,9 +273,29 @@
+         }
+     }
+ 
++    ZA25::TankClock _tankClock;
++
++    void UpdateAI(uint32 diff) override
++    {
++        _tankClock.Update(me, diff);
++        BossAI::UpdateAI(diff);
++    }
++
+     void JustEngagedWith(Unit* who) override
+     {
++        _tankClock = {};
+         BossAI::JustEngagedWith(who);
++        if (ZA25::Active(me))
++        {
++            scheduler.Schedule(450s, [this](TaskContext) { DoCastSelf(26662, true); });
++            scheduler.Schedule(7s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++            {
++                // Do not add hits during the Spirit Bolts channel or high Drain Power stacks.
++                if (!me->HasAura(SPELL_SPIRIT_BOLTS) && !me->HealthBelowPct(35))
++                    ZA25::PulseRaid(me, cycle);
++                context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
++            });
++        }
+         Talk(SAY_AGGRO);
+         summons.DoForAllSummons([&](WorldObject* summon)
+         {
+@@ -282,6 +305,19 @@
+ 
+         ScheduleTimedEvent(30s, [&]{
+             scheduler.CancelGroup(GROUP_CLASS_ABILITY);
++            if (ZA25::Active(me))
++            {
++                // A living retainer protects the caster during Spirit Bolts.
++                bool guarded = false;
++                summons.DoForAllSummons([&guarded](WorldObject* summon)
++                {
++                    if (Creature* add = summon->ToCreature())
++                        if (add->IsAlive() && add->GetEntry() >= 24240 && add->GetEntry() <= 24247)
++                            guarded = true;
++                });
++                if (guarded)
++                    DoCastSelf(SPELL_PR_PAIN_SUPP, true);
++            }
+             DoCastSelf(SPELL_SPIRIT_BOLTS);
+             // Delay Drain Power if it's currently within 10s of being cast
+             // TODO: see what is wrong with GetNextGroupOccurrence as the timers don't seem correct on resets
+@@ -308,7 +344,7 @@
+                     }
+                 }
+             });
+-        }, 40s);
++        }, ZA25::Active(me) ? 32s : 40s);
+     }
+ 
+     void UseAbility()
+diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp
+--- a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp
++++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp
+@@ -16,6 +16,9 @@
+  */
+ 
+ #include "CreatureGroups.h"
++#include "ZA25.h"
++#include "ZA10Pressure.h"
++
+ #include "CreatureScript.h"
+ #include "Player.h"
+ #include "ScriptedCreature.h"
+@@ -151,8 +154,17 @@
+             formation->RespawnFormation(true);
+     }
+ 
++    ZA25::TankClock _tankClock;
++
++    void UpdateAI(uint32 diff) override
++    {
++        _tankClock.Update(me, diff);
++        BossAI::UpdateAI(diff);
++    }
++
+     void JustEngagedWith(Unit* who) override
+     {
++        _tankClock = {};
+         _JustEngagedWith(who);
+         DoZoneInCombat();
+ 
+@@ -173,11 +185,18 @@
+         me->m_Events.AddEventAtOffset([&]() {
+             DoCastSelf(SPELL_BERSERK, true);
+             Talk(SAY_BERSERK);
+-        }, 10min);
++        }, ZA25::Active(me) ? 9min : 10min);
+ 
+         // Phase 2: Bear Form.
+         ScheduleHealthCheckEvent({ 80 }, [&] {
+             EnterPhase(PHASE_BEAR);
++            if (ZA25::Active(me))
++                scheduler.Schedule(9s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++                {
++                    if (!me->HealthBelowPct(41))
++                        ZA25::PulseRaid(me, cycle);
++                    context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
++                });
+             ScheduleTimedEvent(8s, [&] {
+                 DoCastAOE(SPELL_CREEPING_PARALYSIS);
+             }, 26s, 30s);
+@@ -192,6 +211,13 @@
+         // Phase 3: Eagle Form.
+         ScheduleHealthCheckEvent({ 60 }, [&] {
+             EnterPhase(PHASE_EAGLE);
++            if (ZA25::Active(me))
++                scheduler.Schedule(9s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++                {
++                    if (!me->HealthBelowPct(41))
++                        ZA25::PulseRaid(me, cycle);
++                    context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
++                });
+         });
+ 
+         // Phase 4: Lynx Form.
+@@ -237,13 +263,32 @@
+             }, 12s, 26s);
+ 
+             ScheduleTimedEvent(11s, 42s, [&] {
+-                DoCastRandomTarget(SPELL_SUMMON_PILLAR);
++                if (!ZA25::Active(me))
++                    DoCastRandomTarget(SPELL_SUMMON_PILLAR);
++                else
++                {
++                    std::list<Unit*> marked;
++                    SelectTargetList(marked, me->HealthBelowPct(10) ? 2u : 1u, SelectTargetMethod::Random, 0, 70.0f, true, false);
++                    for (Unit* player : marked)
++                        DoCast(player, SPELL_SUMMON_PILLAR, true);
++                }
+             }, 5s, 25s);
+ 
+             ScheduleTimedEvent(16s, 26s, [&] {
+                 DoCastAOE(SPELL_FLAME_BREATH);
+             }, 6s, 25s);
+         });
++
++        if (ZA25::Active(me))
++            ScheduleHealthCheckEvent({ 10 }, [this]
++            {
++                me->TextEmote("阿曼尼之怒！双重火柱，烈焰加速！", nullptr, true);
++                scheduler.Schedule(3s, [this](TaskContext context)
++                {
++                    DoCastSelf(SPELL_FLAME_WHIRL, true);
++                    context.Repeat(10s);
++                });
++            });
+     }
+ 
+     void EnterEvadeMode(EvadeReason /*why*/) override

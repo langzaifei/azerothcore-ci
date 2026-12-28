@@ -18,7 +18,9 @@ case "$mode" in
     exit 2
     ;;
 esac
-[[ -f patches_flower/0049-playbot-server.patch ]]
+for required in 0049-playbot-server 0050-azerothcore-zulaman-reborn 0051-zulaman-reborn-scripts; do
+  test -s "patches_flower/$required.patch"
+done
 [[ -z $(git -C "$src" status --porcelain) ]] || { echo 'A clean core checkout is required' >&2; exit 1; }
 for patch in "${patches[@]}"; do
   echo "Applying $patch" >&2

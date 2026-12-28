@@ -1,0 +1,2128 @@
+Subject: [Flower] Install mod-zulaman-reborn (80, 10-player heroic)
+
+Apply in the empty modules/mod-zulaman-reborn directory.
+Core, encounter and Playerbots changes live in patches 0050, 0051 and 0052.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+new file mode 100644
+--- /dev/null
++++ b/CMakeLists.txt
+@@ -0,0 +1,3 @@
++cmake_minimum_required(VERSION 3.16)
++# AzerothCore discovers every directory under modules/ and collects src/.
++# This file is intentionally declarative so upstream module discovery remains unchanged.
+diff --git a/conf/zulaman_reborn.conf.dist b/conf/zulaman_reborn.conf.dist
+new file mode 100644
+--- /dev/null
++++ b/conf/zulaman_reborn.conf.dist
+@@ -0,0 +1,23 @@
++[worldserver]
++# Restart worldserver after changes. Enable=0 blocks normal entry, SQL stays installed.
++ZulAmanReborn.Enable = 1
++# 80, 10-player Heroic. Base HP below uses the original 25-player budget.
++ZulAmanReborn.BossHealthRate = 0.45
++ZulAmanReborn.BossDamageRate = 2.0
++ZulAmanReborn.BossSpellDamageRate = 1.30
++ZulAmanReborn.TrashHealthRate = 0.45
++ZulAmanReborn.TrashDamageRate = 1.20
++ZulAmanReborn.TrashSpellDamageRate = 1.15
++ZulAmanReborn.Nalorakk.Health = 18000000
++ZulAmanReborn.Akilzon.Health = 20000000
++ZulAmanReborn.Janalai.Health = 23000000
++ZulAmanReborn.Halazzi.EffectiveHealth = 26000000
++ZulAmanReborn.HexLord.Health = 28000000
++ZulAmanReborn.Zuljin.Health = 38000000
++ZulAmanReborn.Nalorakk.SurgeDamage = 24000
++ZulAmanReborn.Nalorakk.BleedDamage = 5500
++ZulAmanReborn.Akilzon.StaticTargets = 2
++ZulAmanReborn.Janalai.FireBombDamage = 30000
++ZulAmanReborn.TimedRun.Enable = 1
++ZulAmanReborn.TimedRun.InitialMinutes = 25
++ZulAmanReborn.WarBear.Enable = 1
+diff --git a/mod-zulaman-reborn.cmake b/mod-zulaman-reborn.cmake
+new file mode 100644
+--- /dev/null
++++ b/mod-zulaman-reborn.cmake
+@@ -0,0 +1,10 @@
++# The numbered Flower diffs have already been applied to the CI checkouts.
++if(NOT "mod-zulaman-reborn" IN_LIST STATIC_SCRIPT_MODULES OR
++   NOT "mod-playerbots" IN_LIST STATIC_SCRIPT_MODULES OR NOT TARGET scripts)
++  message(FATAL_ERROR "ZulAman Reborn needs static scripts, mod-playerbots and mod-zulaman-reborn")
++endif()
++foreach(target game scripts modules)
++  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
++endforeach()
++set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/ZA25Entrance.cpp"
++             APPEND PROPERTY COMPILE_DEFINITIONS ZA25_WITH_PLAYERBOTS)
+diff --git a/sql/install.sql b/sql/install.sql
+new file mode 100644
+--- /dev/null
++++ b/sql/install.sql
+@@ -0,0 +1,166 @@
++-- MySQL 8.0, world database. Run with the mysql client (without --force), offline.
++-- The registry also tracks items retained on uninstall.
++SET NAMES utf8mb4;
++CREATE TABLE IF NOT EXISTS za25_registry (
++ kind varchar(12) NOT NULL, id int unsigned NOT NULL, source_id int unsigned NOT NULL,
++ PRIMARY KEY(kind,id)
++) ENGINE=InnoDB;
++DROP PROCEDURE IF EXISTS za25_install_v1;
++DELIMITER //
++CREATE PROCEDURE za25_install_v1()
++BEGIN
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
++ START TRANSACTION;
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind<>'item') OR EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 OR (MapID=568 AND Difficulty IN (1,2)))
++    OR EXISTS (SELECT 1 FROM dungeon_access_template WHERE map_id=568 AND difficulty IN (1,2))
++    OR EXISTS (SELECT 1 FROM dungeonencounter_dbc WHERE ID BETWEEN 9560 AND 9565 OR (MapID=568 AND Difficulty IN (1,2)))
++    OR EXISTS (SELECT 1 FROM instance_encounters WHERE entry BETWEEN 9560 AND 9565)
++    OR EXISTS (SELECT 1 FROM creature_loot_template WHERE Entry BETWEEN 923000 AND 925000)
++    OR EXISTS (SELECT 1 FROM gameobject_loot_template WHERE Entry BETWEEN 956801 AND 956805)
++    OR EXISTS (SELECT 1 FROM item_template_locale l WHERE ID BETWEEN 933000 AND 933899 AND NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=l.ID))
++    OR EXISTS (SELECT 1 FROM creature_template_model WHERE CreatureID BETWEEN 923000 AND 925000)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 already installed or ID range occupied'; END IF;
++ IF NOT EXISTS (SELECT 1 FROM dungeon_access_template WHERE map_id=568 AND difficulty=0)
++    OR NOT EXISTS (SELECT 1 FROM creature WHERE map=568 AND spawnMask & 1)
++    OR NOT EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND spawnMask & 1)
++    OR (SELECT COUNT(*) FROM item_template WHERE entry IN (33809,49426,49908))<>3
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 missing world data'; END IF;
++ INSERT INTO mapdifficulty_dbc (ID,MapID,Difficulty,Message_Lang_enUS,RaidDuration,MaxPlayers,Difficultystring)
++ VALUES(9568,568,2,'',604800,10,'RAID_DIFFICULTY_10PLAYER');
++ INSERT INTO dungeon_access_template(map_id,difficulty,min_level,max_level,min_avg_item_level,comment)
++ VALUES(568,2,80,0,0,'ZA25 Reborn');
++ INSERT INTO za25_registry VALUES('access',LAST_INSERT_ID(),568);
++
++ -- BEGIN ZA25 entrances
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal')
++    OR EXISTS (SELECT 1 FROM gameobject_template WHERE entry=956880)
++    OR EXISTS (SELECT 1 FROM gameobject_template_addon WHERE entry=956880)
++    OR EXISTS (SELECT 1 FROM gameobject WHERE id=956880)
++    OR EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 portal ID or original entrance script already occupied'; END IF;
++ IF NOT EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing original Zul Aman entrance 4738'; END IF;
++ -- Use the existing Caverns of Time portal appearance only. No native teleport spell.
++ INSERT INTO gameobject_template(entry,type,displayId,name,size,Data17,Data18,ScriptName,VerifiedBuild)
++ VALUES(956880,10,8475,'祖阿曼·再临传送门（80级 · 10人英雄）',1.35,1,1,'go_za25_portal',12340);
++ INSERT INTO gameobject(id,map,position_x,position_y,position_z,orientation,rotation2,rotation3,spawntimesecs,animprogress,state,Comment)
++ VALUES(956880,530,6856.5,-7995.5,192.36,1.5707963,0.70710678,0.70710678,120,255,1,'ZA25 portal');
++ INSERT INTO za25_registry VALUES('portal',LAST_INSERT_ID(),956880);
++ INSERT INTO areatrigger_scripts(entry,ScriptName) VALUES(4738,'at_za25_classic_door');
++ -- END ZA25 entrances
++
++ -- Order and completion bits match the original map's 778..783 encounters.
++ CREATE TEMPORARY TABLE za25_profile (npc INT PRIMARY KEY, lvl INT, hp INT, dmg FLOAT, encounter INT NULL);
++ INSERT INTO za25_profile VALUES
++ (23574,83,20000000,74,0),(23576,83,18000000,78,1),(23578,83,23000000,76,2),
++ (23577,83,18800000,74,3),(24239,83,28000000,75,4),(23863,83,38000000,86,5),
++ (24144,83,3000000,53,NULL),(24143,83,3000000,47,NULL),(24224,82,170000,1,NULL),
++ (24858,81,115000,5,NULL),(23818,81,380000,5,NULL),(23598,80,100000,4,NULL),
++ (24159,80,42000,4,NULL),(24225,81,165000,13,NULL),
++ (24240,82,1250000,12,NULL),(24241,82,1600000,22,NULL),(24242,82,1350000,16,NULL),
++ (24243,82,1500000,18,NULL),(24244,82,1200000,4,NULL),(24245,82,1450000,15,NULL),
++ (24246,82,1350000,19,NULL),(24247,82,1550000,20,NULL),
++ (23542,81,260000,14,NULL),(23580,82,900000,30,NULL),(23581,82,230000,10,NULL),
++ (23582,81,280000,17,NULL),(23584,82,530000,25,NULL),(23586,80,50000,5,NULL),
++ (23596,82,220000,12,NULL),(23597,82,1200000,26,NULL),(23774,81,330000,17,NULL),
++ (23834,80,180000,14,NULL),(23889,80,42000,5,NULL),(24043,80,180000,11,NULL),
++ (24047,80,50000,6,NULL),(24059,81,320000,16,NULL),(24064,80,38000,4,NULL),
++ (24065,81,280000,14,NULL),(24138,80,175000,11,NULL),(24175,81,190000,9,NULL),
++ (24179,82,245000,12,NULL),(24180,82,480000,22,NULL),(24374,82,650000,28,NULL),
++ (24530,81,290000,15,NULL),(24549,82,840000,19,NULL);
++ IF EXISTS (SELECT 1 FROM za25_profile p LEFT JOIN creature_template t ON t.entry=p.npc
++            WHERE t.entry IS NULL OR t.difficulty_entry_2<>0 OR NOT EXISTS (SELECT 1 FROM creature_template_model m WHERE m.CreatureID=p.npc))
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC missing or already has difficulty 2'; END IF;
++ -- Updated worlds store alternative entries in creature_multispawn. Check both sources.
++ IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
++  IF EXISTS (SELECT 1 FROM creature c JOIN za25_profile p ON p.npc=c.id WHERE c.map<>568)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC shared outside map 568'; END IF;
++  IF EXISTS (SELECT 1 FROM creature_multispawn m JOIN creature c ON c.guid=m.spawnId JOIN za25_profile p ON p.npc=m.entry WHERE c.map<>568)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 alternative NPC shared outside map 568'; END IF;
++ ELSEIF EXISTS (SELECT 1 FROM creature c JOIN za25_profile p ON p.npc IN (c.id1,c.id2,c.id3) WHERE c.map<>568)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC shared outside map 568'; END IF;
++ INSERT INTO dungeonencounter_dbc(ID,MapID,Difficulty,OrderIndex,`Bit`,Name_Lang_enUS)
++ SELECT 9560+encounter,568,2,1000*encounter,encounter,t.name FROM za25_profile p JOIN creature_template t ON t.entry=p.npc WHERE encounter IS NOT NULL;
++ INSERT INTO instance_encounters(entry,creditType,creditEntry,lastEncounterDungeon,comment)
++ SELECT 9560+encounter,0,npc,0,CONCAT('ZA25 ',t.name) FROM za25_profile p JOIN creature_template t ON t.entry=p.npc WHERE encounter IS NOT NULL;
++
++ -- Copy entire rows, retaining immunities and flags. AI is resolved by original entry.
++ CREATE TEMPORARY TABLE za25_creatures LIKE creature_template;
++ INSERT INTO za25_creatures SELECT t.* FROM creature_template t JOIN za25_profile p ON p.npc=t.entry;
++ UPDATE za25_creatures t JOIN za25_profile p ON t.entry=p.npc
++ JOIN creature_classlevelstats s ON s.level=p.lvl AND s.class=t.unit_class
++ SET t.entry=900000+p.npc,t.minlevel=p.lvl,t.maxlevel=p.lvl,t.exp=2,
++     t.difficulty_entry_1=0,t.difficulty_entry_2=0,t.difficulty_entry_3=0,t.AIName='',t.ScriptName='',
++     t.HealthModifier=p.hp/s.basehp2,t.ManaModifier=GREATEST(t.ManaModifier,2),t.ArmorModifier=1,
++     t.DamageModifier=p.dmg,t.BaseAttackTime=2000,t.lootid=IF(p.encounter IS NULL,0,900000+p.npc),
++     t.mingold=IF(p.encounter IS NULL,0,300000),t.maxgold=IF(p.encounter IS NULL,0,450000);
++ INSERT INTO creature_template SELECT * FROM za25_creatures;
++ INSERT INTO creature_template_model SELECT 900000+m.CreatureID,m.Idx,m.CreatureDisplayID,m.DisplayScale,m.Probability,m.VerifiedBuild
++ FROM creature_template_model m JOIN za25_profile p ON m.CreatureID=p.npc;
++ UPDATE creature_template t JOIN za25_profile p ON p.npc=t.entry SET t.difficulty_entry_2=900000+p.npc;
++ INSERT INTO za25_registry SELECT 'npc',900000+npc,npc FROM za25_profile;
++ INSERT INTO za25_registry SELECT 'creature',guid,spawnMask FROM creature WHERE map=568 AND spawnMask & 1 AND NOT (spawnMask & 4);
++ INSERT INTO za25_registry SELECT 'object',guid,spawnMask FROM gameobject WHERE map=568 AND spawnMask & 1 AND NOT (spawnMask & 4);
++ UPDATE creature SET spawnMask=spawnMask | 4 WHERE map=568 AND spawnMask & 1;
++ UPDATE gameobject SET spawnMask=spawnMask | 4 WHERE map=568 AND spawnMask & 1;
++
++ -- Matching weapon/armor class, subclass and slot. Copy WotLK procs, sockets, DPS and budgets.
++ CREATE TEMPORARY TABLE za25_gear (boss INT, art INT PRIMARY KEY, budget INT UNIQUE, rollgroup INT, legacy INT UNIQUE);
++ INSERT INTO za25_gear VALUES
++ (23576,33191,50625,1,49907),(23576,33327,50701,1,50060),(23576,33203,50629,2,50418),(23576,33285,50686,2,50032),(23576,33206,50673,3,50022),(23576,33211,50707,3,50067),
++ (23574,33214,50672,1,50412),(23574,33283,50685,1,50028),(23574,33215,50606,2,49951),(23574,33286,50626,2,50202),(23574,33281,50700,3,50061),(23574,33293,50664,3,50008),
++ (23578,33326,50729,1,50065),(23578,33332,50616,1,49976),(23578,33328,50689,2,50038),(23578,33329,50656,2,50001),(23578,33354,50608,3,49968),(23578,33357,50699,3,50062),
++ (23577,33297,50647,1,49989),(23577,33533,50645,1,49988),(23577,33299,50674,2,50020),(23577,33300,50715,2,50171),(23577,33303,50639,3,49906),(23577,33317,50717,3,50172),
++ (24239,33828,50366,1,50359),(24239,33829,50348,1,50353),(24239,33453,50661,2,50006),(24239,33421,50640,2,49986),(24239,33465,50695,3,50040),(24239,33389,50676,3,50016),
++ (23863,33467,50732,1,50427),(23863,33468,50734,1,50428),(23863,33476,50737,2,50012),(23863,33493,50736,2,50426),(23863,33478,50730,3,50070),(23863,33494,50731,4,50429);
++ IF EXISTS (SELECT 1 FROM za25_gear g LEFT JOIN item_template a ON a.entry=g.art LEFT JOIN item_template b ON b.entry=g.budget
++            WHERE a.entry IS NULL OR b.entry IS NULL OR a.class<>b.class OR a.subclass<>b.subclass OR a.InventoryType<>b.InventoryType
++               OR b.ItemLevel<>IF(g.boss=23863,284,277) OR b.RequiredLevel<>80 OR (b.Flags & 8)=0
++               OR (g.art=33828 AND (b.spellid_1<>71642 OR b.spelltrigger_1<>1))
++               OR (g.art=33829 AND (b.spellid_1<>71645 OR b.spelltrigger_1<>1)))
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item budget mismatch'; END IF;
++ IF EXISTS (SELECT 1 FROM za25_gear g JOIN item_dbc d ON d.ID=900000+g.art
++            LEFT JOIN za25_registry z ON z.kind='item' AND z.id=d.ID WHERE z.id IS NULL)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item_dbc ID occupied'; END IF;
++ IF EXISTS (SELECT 1 FROM za25_registry z LEFT JOIN item_template i ON i.entry=z.id
++            LEFT JOIN item_dbc d ON d.ID=z.id
++            LEFT JOIN za25_gear g ON g.art=z.source_id LEFT JOIN item_template_locale l ON l.ID=z.id AND l.locale='zhCN'
++            WHERE z.kind='item' AND (g.art IS NULL OR i.entry IS NULL OR l.ID IS NULL OR z.id<>900000+g.art
++              OR i.ItemLevel<>IF(g.boss=23863,284,277) OR i.RequiredLevel<>80 OR (i.Flags & 8)=0
++              OR d.ID IS NULL OR d.DisplayInfoID<>i.displayid OR d.InventoryType<>i.InventoryType
++              OR d.ClassID<>i.class OR d.SubclassID<>i.subclass OR d.Material<>i.Material
++              OR d.Sound_Override_Subclassid<>i.SoundOverrideSubclass OR d.SheatheType<>i.sheath))
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 retained item data inconsistent'; END IF;
++ CREATE TEMPORARY TABLE za25_items LIKE item_template;
++ INSERT INTO za25_items SELECT b.* FROM item_template b JOIN za25_gear g ON g.budget=b.entry;
++ UPDATE za25_items b JOIN za25_gear g ON g.budget=b.entry JOIN item_template a ON a.entry=g.art
++ SET b.entry=900000+g.art,b.name=CONCAT(a.name,' Reborn'),b.displayid=a.displayid,b.bonding=1,b.description='Zul''Aman Reborn';
++ INSERT INTO item_template SELECT b.* FROM za25_items b LEFT JOIN za25_registry z ON z.id=b.entry AND z.kind='item' WHERE z.id IS NULL;
++ INSERT INTO item_dbc(ID,ClassID,SubclassID,Sound_Override_Subclassid,Material,DisplayInfoID,InventoryType,SheatheType)
++ SELECT b.entry,b.class,b.subclass,b.SoundOverrideSubclass,b.Material,b.displayid,b.InventoryType,b.sheath
++ FROM za25_items b LEFT JOIN za25_registry z ON z.id=b.entry AND z.kind='item' WHERE z.id IS NULL;
++ INSERT INTO item_template_locale(ID,locale,Name,Description,VerifiedBuild)
++ SELECT 900000+g.art,'zhCN',CONCAT(COALESCE(NULLIF(l.Name,''),a.name),'·再临'),'祖阿曼·再临',12340
++ FROM za25_gear g JOIN item_template a ON a.entry=g.art LEFT JOIN item_template_locale l ON l.ID=g.art AND l.locale='zhCN' WHERE NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=900000+g.art);
++ INSERT INTO za25_registry SELECT 'item',900000+art,art FROM za25_gear g WHERE NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=900000+g.art);
++ INSERT INTO creature_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
++ SELECT 900000+boss,900000+art,0,rollgroup,1,1,'ZA25' FROM za25_gear;
++ INSERT INTO creature_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
++ SELECT 900000+npc,49426,100,0,2,2,'ZA25' FROM za25_profile WHERE encounter IS NOT NULL;
++
++ -- A separate chest per reward tier. The fifth template is the no-mount fourth tier.
++ INSERT INTO gameobject_template(entry,type,displayId,name,size,Data0,Data1,Data3,Data11,Data15)
++ SELECT 956800+t.n,3,a.displayId,CONCAT('Amani Cache ',LEAST(t.n,4)),a.size,57,956800+t.n,1,1,1
++ FROM gameobject_template a CROSS JOIN (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5) t WHERE a.entry=187021;
++ IF ROW_COUNT()<>5 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing rescue chest'; END IF;
++ INSERT INTO gameobject_template_addon(entry,mingold,maxgold) VALUES (956801,150000,200000);
++ INSERT INTO gameobject_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment) VALUES
++ (956801,49426,100,0,1,1,'ZA25'),(956802,49908,100,0,2,2,'ZA25'),(956804,33809,100,0,1,1,'ZA25');
++ INSERT INTO gameobject_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
++ SELECT t.id,900000+g.art,0,1,1,1,'ZA25' FROM za25_gear g CROSS JOIN (SELECT 956803 id UNION ALL SELECT 956804 UNION ALL SELECT 956805) t WHERE g.boss<>23863;
++ DROP TEMPORARY TABLE za25_items,za25_gear,za25_creatures,za25_profile;
++ COMMIT;
++END//
++DELIMITER ;
++CALL za25_install_v1();
++DROP PROCEDURE za25_install_v1;
+diff --git a/sql/uninstall.sql b/sql/uninstall.sql
+new file mode 100644
+--- /dev/null
++++ b/sql/uninstall.sql
+@@ -0,0 +1,58 @@
++-- Run offline. Retain earned equipment by default. For an unused test realm only,
++-- SET @za25_purge_items=1; in this session before sourcing this file.
++DROP PROCEDURE IF EXISTS za25_uninstall_v1;
++DELIMITER //
++CREATE PROCEDURE za25_uninstall_v1()
++BEGIN
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
++ START TRANSACTION;
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='access') AND NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND Difficulty=2 AND MaxPlayers=10)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Expected ZA10 installation'; END IF;
++DELETE a FROM areatrigger_scripts a JOIN za25_registry z ON z.kind='portal' AND z.source_id=956880
++ WHERE a.entry=4738 AND a.ScriptName='at_za25_classic_door';
++DELETE g FROM gameobject g JOIN za25_registry z ON z.kind='portal' AND z.id=g.guid AND z.source_id=g.id
++ WHERE g.map=530 AND g.id=956880;
++DELETE t FROM gameobject_template t JOIN za25_registry z ON z.kind='portal' AND z.source_id=t.entry
++ WHERE t.entry=956880 AND t.ScriptName='go_za25_portal';
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='guide') THEN
++  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
++   IF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
++      OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id=z.source_id
++          JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530
++          AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
++      OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id=c.id WHERE c.guid<>z.id)
++      OR EXISTS (SELECT 1 FROM creature_multispawn m JOIN za25_registry z ON z.kind='guide' AND (m.spawnId=z.id OR m.entry=z.source_id))
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
++  ELSEIF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
++     OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id1=z.source_id
++         JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530 AND c.id2=0 AND c.id3=0
++         AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
++     OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id IN (c.id1,c.id2,c.id3) WHERE c.guid<>z.id)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
++  DELETE c FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.id=c.guid WHERE c.map=530;
++  DELETE m FROM creature_template_model m JOIN za25_registry z ON z.kind='guide' AND z.source_id=m.CreatureID;
++  DELETE t FROM creature_template t JOIN za25_registry z ON z.kind='guide' AND z.source_id=t.entry;
++  DELETE FROM za25_registry WHERE kind='guide';
++ END IF;
++DELETE m FROM mapdifficulty_dbc m JOIN za25_registry z ON z.kind='access' WHERE m.ID=9568 AND m.MapID=568 AND m.Difficulty=2;
++DELETE a FROM dungeon_access_template a JOIN za25_registry z ON z.kind='access' AND z.id=a.id WHERE a.map_id=568 AND a.difficulty=2;
++DELETE e FROM instance_encounters e JOIN za25_registry z ON z.kind='npc' AND z.source_id=e.creditEntry WHERE e.entry BETWEEN 9560 AND 9565;
++DELETE e FROM dungeonencounter_dbc e JOIN za25_registry z ON z.kind='access' WHERE e.ID BETWEEN 9560 AND 9565 AND e.MapID=568 AND e.Difficulty=2;
++UPDATE creature c JOIN za25_registry z ON z.kind='creature' AND z.id=c.guid SET c.spawnMask=c.spawnMask & ~4 WHERE c.map=568;
++UPDATE gameobject g JOIN za25_registry z ON z.kind='object' AND z.id=g.guid SET g.spawnMask=g.spawnMask & ~4 WHERE g.map=568;
++UPDATE creature_template c JOIN za25_registry z ON z.kind='npc' AND z.source_id=c.entry SET c.difficulty_entry_2=0 WHERE c.difficulty_entry_2=z.id;
++DELETE l FROM creature_loot_template l JOIN za25_registry z ON z.kind='npc' AND z.id=l.Entry WHERE l.Comment='ZA25';
++DELETE m FROM creature_template_model m JOIN za25_registry z ON z.kind='npc' AND z.id=m.CreatureID;
++DELETE c FROM creature_template c JOIN za25_registry z ON z.kind='npc' AND z.id=c.entry;
++DELETE l FROM gameobject_loot_template l JOIN za25_registry z ON z.kind='access' WHERE l.Entry BETWEEN 956801 AND 956805 AND l.Comment='ZA25';
++DELETE a FROM gameobject_template_addon a JOIN za25_registry z ON z.kind='access' WHERE a.entry=956801;
++DELETE g FROM gameobject_template g JOIN za25_registry z ON z.kind='access' WHERE g.entry BETWEEN 956801 AND 956805 AND g.Data1=g.entry;
++DELETE l FROM item_template_locale l JOIN za25_registry z ON z.kind='item' AND z.id=l.ID WHERE @za25_purge_items=1 AND l.locale='zhCN';
++DELETE d FROM item_dbc d JOIN za25_registry z ON z.kind='item' AND z.id=d.ID WHERE @za25_purge_items=1;
++DELETE i FROM item_template i JOIN za25_registry z ON z.kind='item' AND z.id=i.entry WHERE @za25_purge_items=1;
++DELETE FROM za25_registry WHERE kind<>'item' OR @za25_purge_items=1;
++COMMIT;
++END//
++DELIMITER ;
++CALL za25_uninstall_v1();
++DROP PROCEDURE za25_uninstall_v1;
+diff --git a/sql/upgrade_10h.sql b/sql/upgrade_10h.sql
+new file mode 100644
+--- /dev/null
++++ b/sql/upgrade_10h.sql
+@@ -0,0 +1,54 @@
++-- MySQL 8, World stopped. Select the world DB. The paired character schema
++-- below is acore_characters. For a different deployment replace all such references.
++-- This one-time migration moves the old saves to 10H. The startup option controls reset.
++SET NAMES utf8mb4;
++DROP PROCEDURE IF EXISTS za25_upgrade_10h;
++DELIMITER //
++CREATE PROCEDURE za25_upgrade_10h()
++BEGIN
++ DECLARE n INT;
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
++ START TRANSACTION;
++ IF (SELECT COUNT(*) FROM information_schema.tables WHERE engine='InnoDB' AND
++    ((table_schema=DATABASE() AND table_name IN ('creature_template','creature','gameobject','gameobject_template','dungeon_access_template','mapdifficulty_dbc','dungeonencounter_dbc','za25_registry'))
++    OR (table_schema='acore_characters' AND table_name IN ('instance','instance_reset'))))<>10
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 requires transactional world and character tables'; END IF;
++ IF NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND Difficulty=1 AND MaxPlayers=25 AND RaidDuration=604800)
++    OR EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE MapID=568 AND Difficulty IN (1,2) AND ID<>9568)
++    OR (SELECT COUNT(*) FROM dungeon_access_template WHERE map_id=568 AND difficulty IN (1,2))<>1
++    OR NOT EXISTS (SELECT 1 FROM dungeon_access_template a JOIN za25_registry z ON z.kind='access' AND z.id=a.id AND z.source_id=568 WHERE a.map_id=568 AND a.difficulty=1 AND a.min_level=80)
++    OR (SELECT COUNT(*) FROM dungeonencounter_dbc WHERE MapID=568 AND Difficulty IN (1,2))<>6
++    OR (SELECT COUNT(*) FROM dungeonencounter_dbc e JOIN instance_encounters b ON b.entry=e.ID JOIN za25_registry z ON z.source_id=b.creditEntry AND z.kind='npc' WHERE e.MapID=568 AND e.Difficulty=1 AND e.ID BETWEEN 9560 AND 9565 AND e.`Bit`=e.ID-9560)<>6
++    OR NOT EXISTS (SELECT 1 FROM za25_registry z JOIN gameobject g ON z.id=g.guid AND g.id=z.source_id JOIN gameobject_template t ON g.id=t.entry WHERE z.kind='portal' AND t.entry=956880 AND g.map=530 AND t.ScriptName='go_za25_portal')
++    OR EXISTS (SELECT 1 FROM acore_characters.instance WHERE map=568 AND difficulty=2)
++    OR EXISTS (SELECT 1 FROM acore_characters.instance_reset WHERE mapid=568 AND difficulty=2)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Expected installed 25-player portal and unused 10H slot'; END IF;
++ IF (SELECT COUNT(*) FROM za25_registry WHERE kind='npc')<>45
++    OR EXISTS (SELECT 1 FROM creature WHERE map=568 AND spawnMask & 4)
++    OR EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND spawnMask & 4)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 template count or spawn conflict'; END IF;
++ UPDATE creature_template t JOIN za25_registry z ON z.kind='npc' AND t.entry=z.source_id JOIN creature_template d ON d.entry=z.id
++ SET t.difficulty_entry_1=0,t.difficulty_entry_2=z.id
++ WHERE t.difficulty_entry_1=z.id AND t.difficulty_entry_2=0 AND z.id=900000+z.source_id AND d.minlevel>=80;
++ IF ROW_COUNT()<>45 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 NPC ownership changed'; END IF;
++ SELECT COUNT(*) INTO n FROM za25_registry WHERE kind='creature';
++ UPDATE creature c JOIN za25_registry z ON z.kind='creature' AND z.id=c.guid SET c.spawnMask=(c.spawnMask & ~2) | 4
++ WHERE c.map=568 AND (z.source_id & 7)=1 AND c.spawnMask=(z.source_id | 2);
++ IF ROW_COUNT()<>n OR n=0 OR EXISTS (SELECT 1 FROM creature WHERE map=568 AND (spawnMask & 7)<>5 AND (spawnMask & 3)<>0)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 creature spawns changed'; END IF;
++ SELECT COUNT(*) INTO n FROM za25_registry WHERE kind='object';
++ UPDATE gameobject g JOIN za25_registry z ON z.kind='object' AND z.id=g.guid SET g.spawnMask=(g.spawnMask & ~2) | 4
++ WHERE g.map=568 AND (z.source_id & 7)=1 AND g.spawnMask=(z.source_id | 2);
++ IF ROW_COUNT()<>n OR n=0 OR EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND (spawnMask & 7)<>5 AND (spawnMask & 3)<>0)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 object spawns changed'; END IF;
++ UPDATE dungeonencounter_dbc SET Difficulty=2 WHERE MapID=568 AND Difficulty=1 AND ID BETWEEN 9560 AND 9565;
++ UPDATE dungeon_access_template SET difficulty=2 WHERE map_id=568 AND difficulty=1;
++ UPDATE mapdifficulty_dbc SET Difficulty=2,MaxPlayers=10,Difficultystring='RAID_DIFFICULTY_10PLAYER' WHERE ID=9568 AND MapID=568 AND Difficulty=1;
++ UPDATE gameobject_template SET name='祖阿曼·再临传送门（80级 · 10人英雄）' WHERE entry=956880 AND ScriptName='go_za25_portal';
++ UPDATE acore_characters.instance_reset SET difficulty=2 WHERE mapid=568 AND difficulty=1;
++ UPDATE acore_characters.instance SET difficulty=2 WHERE map=568 AND difficulty=1;
++ COMMIT;
++END//
++DELIMITER ;
++CALL za25_upgrade_10h();
++DROP PROCEDURE za25_upgrade_10h;
+diff --git a/sql/upgrade_entrances.sql b/sql/upgrade_entrances.sql
+new file mode 100644
+--- /dev/null
++++ b/sql/upgrade_entrances.sql
+@@ -0,0 +1,54 @@
++-- Upgrade either earlier ZA25 release in the world database while offline.
++SET NAMES utf8mb4;
++DROP PROCEDURE IF EXISTS za25_add_portal;
++DELIMITER //
++CREATE PROCEDURE za25_add_portal()
++BEGIN
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
++ START TRANSACTION;
++ IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='access' AND source_id=568)
++    OR NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND ((Difficulty=1 AND MaxPlayers=25) OR (Difficulty=2 AND MaxPlayers=10)))
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 must be installed before adding the portal'; END IF;
++ -- Retire only the recorded outdoor guides. Abort on changed or shared templates.
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='guide') THEN
++  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
++   IF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
++      OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id=z.source_id
++          JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530
++          AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
++      OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id=c.id WHERE c.guid<>z.id)
++      OR EXISTS (SELECT 1 FROM creature_multispawn m JOIN za25_registry z ON z.kind='guide' AND (m.spawnId=z.id OR m.entry=z.source_id))
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
++  ELSEIF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
++     OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id1=z.source_id
++         JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530 AND c.id2=0 AND c.id3=0
++         AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
++     OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id IN (c.id1,c.id2,c.id3) WHERE c.guid<>z.id)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
++  DELETE c FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.id=c.guid WHERE c.map=530;
++  DELETE m FROM creature_template_model m JOIN za25_registry z ON z.kind='guide' AND z.source_id=m.CreatureID;
++  DELETE t FROM creature_template t JOIN za25_registry z ON z.kind='guide' AND z.source_id=t.entry;
++  DELETE FROM za25_registry WHERE kind='guide';
++ END IF;
++ -- BEGIN ZA25 entrances
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal')
++    OR EXISTS (SELECT 1 FROM gameobject_template WHERE entry=956880)
++    OR EXISTS (SELECT 1 FROM gameobject_template_addon WHERE entry=956880)
++    OR EXISTS (SELECT 1 FROM gameobject WHERE id=956880)
++    OR EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 portal ID or original entrance script already occupied'; END IF;
++ IF NOT EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing original Zul Aman entrance 4738'; END IF;
++ -- Use the existing Caverns of Time portal appearance only. No native teleport spell.
++ INSERT INTO gameobject_template(entry,type,displayId,name,size,Data17,Data18,ScriptName,VerifiedBuild)
++ VALUES(956880,10,8475,'祖阿曼·再临传送门（80级 · 10人英雄）',1.35,1,1,'go_za25_portal',12340);
++ INSERT INTO gameobject(id,map,position_x,position_y,position_z,orientation,rotation2,rotation3,spawntimesecs,animprogress,state,Comment)
++ VALUES(956880,530,6856.5,-7995.5,192.36,1.5707963,0.70710678,0.70710678,120,255,1,'ZA25 portal');
++ INSERT INTO za25_registry VALUES('portal',LAST_INSERT_ID(),956880);
++ INSERT INTO areatrigger_scripts(entry,ScriptName) VALUES(4738,'at_za25_classic_door');
++ -- END ZA25 entrances
++ COMMIT;
++END//
++DELIMITER ;
++CALL za25_add_portal();
++DROP PROCEDURE za25_add_portal;
+diff --git a/sql/upgrade_heroic.sql b/sql/upgrade_heroic.sql
+new file mode 100644
+--- /dev/null
++++ b/sql/upgrade_heroic.sql
+@@ -0,0 +1,78 @@
++-- Offline, MySQL 8 world database. Also supports retained items after uninstall.
++-- Only the 36 registered normal templates may be upgraded. A second run fails closed.
++SET NAMES utf8mb4;
++DROP PROCEDURE IF EXISTS za25_upgrade_heroic;
++DELIMITER //
++CREATE PROCEDURE za25_upgrade_heroic()
++BEGIN
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; DROP TEMPORARY TABLE IF EXISTS za25_gear; RESIGNAL; END;
++ START TRANSACTION;
++ IF (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
++     AND table_name IN ('item_template','item_dbc','za25_registry') AND engine='InnoDB')<>3
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 transactional tables required'; END IF;
++ CREATE TEMPORARY TABLE za25_gear (boss INT, art INT PRIMARY KEY, budget INT UNIQUE, rollgroup INT, legacy INT UNIQUE);
++ INSERT INTO za25_gear VALUES
++ (23576,33191,50625,1,49907),(23576,33327,50701,1,50060),(23576,33203,50629,2,50418),(23576,33285,50686,2,50032),(23576,33206,50673,3,50022),(23576,33211,50707,3,50067),
++ (23574,33214,50672,1,50412),(23574,33283,50685,1,50028),(23574,33215,50606,2,49951),(23574,33286,50626,2,50202),(23574,33281,50700,3,50061),(23574,33293,50664,3,50008),
++ (23578,33326,50729,1,50065),(23578,33332,50616,1,49976),(23578,33328,50689,2,50038),(23578,33329,50656,2,50001),(23578,33354,50608,3,49968),(23578,33357,50699,3,50062),
++ (23577,33297,50647,1,49989),(23577,33533,50645,1,49988),(23577,33299,50674,2,50020),(23577,33300,50715,2,50171),(23577,33303,50639,3,49906),(23577,33317,50717,3,50172),
++ (24239,33828,50366,1,50359),(24239,33829,50348,1,50353),(24239,33453,50661,2,50006),(24239,33421,50640,2,49986),(24239,33465,50695,3,50040),(24239,33389,50676,3,50016),
++ (23863,33467,50732,1,50427),(23863,33468,50734,1,50428),(23863,33476,50737,2,50012),(23863,33493,50736,2,50426),(23863,33478,50730,3,50070),(23863,33494,50731,4,50429);
++ IF EXISTS (SELECT 1 FROM za25_gear g LEFT JOIN item_template a ON a.entry=g.art LEFT JOIN item_template b ON b.entry=g.budget
++            WHERE a.entry IS NULL OR b.entry IS NULL OR a.class<>b.class OR a.subclass<>b.subclass OR a.InventoryType<>b.InventoryType
++               OR b.ItemLevel<>IF(g.boss=23863,284,277) OR b.RequiredLevel<>80 OR (b.Flags & 8)=0
++               OR (g.art=33828 AND (b.spellid_1<>71642 OR b.spelltrigger_1<>1))
++               OR (g.art=33829 AND (b.spellid_1<>71645 OR b.spelltrigger_1<>1)))
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item budget mismatch'; END IF;
++ IF (SELECT COUNT(*) FROM za25_registry WHERE kind='item')<>36 OR
++    (SELECT COUNT(*) FROM za25_gear g
++     JOIN za25_registry z ON z.kind='item' AND z.source_id=g.art AND z.id=900000+g.art
++     JOIN item_template a ON a.entry=g.art JOIN item_template i ON i.entry=z.id
++     JOIN item_template p ON p.entry=g.legacy JOIN item_template b ON b.entry=g.budget
++     JOIN item_template_locale l ON l.ID=z.id AND l.locale='zhCN'
++     JOIN item_dbc d ON d.ID=z.id
++     WHERE i.name=CONCAT(a.name,' Reborn') AND i.description='Zul''Aman Reborn' AND i.displayid=a.displayid
++       AND i.ItemLevel=IF(g.boss=23863,271,264) AND i.RequiredLevel=80 AND i.bonding=1
++       AND i.class=b.class AND i.subclass=b.subclass AND i.InventoryType=b.InventoryType
++       AND i.Material=b.Material AND i.SoundOverrideSubclass=b.SoundOverrideSubclass
++       AND d.ClassID=i.class AND d.SubclassID=i.subclass AND d.Material=i.Material AND d.DisplayInfoID=i.displayid
++       AND d.Sound_Override_Subclassid=i.SoundOverrideSubclass AND d.InventoryType=i.InventoryType AND d.SheatheType=i.sheath
++       AND (i.Flags<=>p.Flags AND i.BuyPrice<=>p.BuyPrice AND i.SellPrice<=>p.SellPrice
++         AND i.ItemLevel<=>p.ItemLevel AND i.maxcount<=>p.maxcount AND i.armor<=>p.armor
++         AND i.block<=>p.block AND i.sheath<=>p.sheath AND i.socketBonus<=>p.socketBonus
++         AND i.ItemLimitCategory<=>p.ItemLimitCategory AND i.stat_type1<=>p.stat_type1 AND i.stat_value1<=>p.stat_value1
++         AND i.stat_type2<=>p.stat_type2 AND i.stat_value2<=>p.stat_value2 AND i.stat_type3<=>p.stat_type3
++         AND i.stat_value3<=>p.stat_value3 AND i.stat_type4<=>p.stat_type4 AND i.stat_value4<=>p.stat_value4
++         AND i.stat_type5<=>p.stat_type5 AND i.stat_value5<=>p.stat_value5 AND i.stat_type6<=>p.stat_type6
++         AND i.stat_value6<=>p.stat_value6 AND i.stat_type7<=>p.stat_type7 AND i.stat_value7<=>p.stat_value7
++         AND i.stat_type8<=>p.stat_type8 AND i.stat_value8<=>p.stat_value8 AND i.stat_type9<=>p.stat_type9
++         AND i.stat_value9<=>p.stat_value9 AND i.stat_type10<=>p.stat_type10 AND i.stat_value10<=>p.stat_value10
++         AND i.dmg_min1<=>p.dmg_min1 AND i.dmg_max1<=>p.dmg_max1 AND i.spellid_1<=>p.spellid_1
++         AND i.socketColor_1<=>p.socketColor_1 AND i.socketColor_2<=>p.socketColor_2 AND i.socketColor_3<=>p.socketColor_3))<>36
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 expected 36 intact normal items, check ownership or prior upgrade'; END IF;
++ UPDATE item_template i JOIN za25_gear g ON i.entry=900000+g.art
++ JOIN item_template b ON b.entry=g.budget JOIN za25_registry z ON z.kind='item' AND z.id=i.entry AND z.source_id=g.art
++ SET i.Flags=b.Flags, i.BuyPrice=b.BuyPrice, i.SellPrice=b.SellPrice,
++     i.ItemLevel=b.ItemLevel, i.maxcount=b.maxcount, i.armor=b.armor,
++     i.block=b.block, i.sheath=b.sheath, i.socketBonus=b.socketBonus,
++     i.ItemLimitCategory=b.ItemLimitCategory, i.stat_type1=b.stat_type1, i.stat_value1=b.stat_value1,
++     i.stat_type2=b.stat_type2, i.stat_value2=b.stat_value2, i.stat_type3=b.stat_type3,
++     i.stat_value3=b.stat_value3, i.stat_type4=b.stat_type4, i.stat_value4=b.stat_value4,
++     i.stat_type5=b.stat_type5, i.stat_value5=b.stat_value5, i.stat_type6=b.stat_type6,
++     i.stat_value6=b.stat_value6, i.stat_type7=b.stat_type7, i.stat_value7=b.stat_value7,
++     i.stat_type8=b.stat_type8, i.stat_value8=b.stat_value8, i.stat_type9=b.stat_type9,
++     i.stat_value9=b.stat_value9, i.stat_type10=b.stat_type10, i.stat_value10=b.stat_value10,
++     i.dmg_min1=b.dmg_min1, i.dmg_max1=b.dmg_max1, i.spellid_1=b.spellid_1,
++     i.socketColor_1=b.socketColor_1, i.socketColor_2=b.socketColor_2, i.socketColor_3=b.socketColor_3;
++ IF ROW_COUNT()<>36 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 incomplete upgrade'; END IF;
++ UPDATE item_dbc d JOIN za25_gear g ON d.ID=900000+g.art JOIN item_template i ON i.entry=d.ID
++ SET d.SheatheType=i.sheath WHERE d.SheatheType<>i.sheath;
++ IF (SELECT COUNT(*) FROM za25_gear g JOIN item_template i ON i.entry=900000+g.art JOIN item_dbc d ON d.ID=i.entry
++     WHERE i.ItemLevel=IF(g.boss=23863,284,277) AND i.Flags & 8 AND d.SheatheType=i.sheath)<>36
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 heroic verification failed'; END IF;
++ DROP TEMPORARY TABLE za25_gear;
++ COMMIT;
++END//
++DELIMITER ;
++CALL za25_upgrade_heroic();
++DROP PROCEDURE za25_upgrade_heroic;
+diff --git a/src/ZA10Nalorakk.inc b/src/ZA10Nalorakk.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA10Nalorakk.inc
+@@ -0,0 +1,74 @@
++// Included inside boss_nalorakk. Only scheduled for 568/2.
++bool _roarWindow = false;
++bool _surgeWindow = false;
++
++
++void RebornTroll()
++{
++    _roarWindow = _surgeWindow = false;
++    scheduler.Schedule(19s, GROUP_HUMAN, [this](TaskContext context)
++    {
++        me->TextEmote("2秒后野蛮横扫！双坦站正面近战范围并靠拢至10码内，分摊失败将立即击杀当前目标！", nullptr, true);
++        context.Repeat(18s);
++    });
++    // 16243 travels at 50 yd/s. Clear outstanding bolts before each 16/34s charge.
++    scheduler.Schedule(14s, GROUP_HUMAN, [this](TaskContext context)
++    {
++        _surgeWindow = true;
++        context.Repeat(18s);
++    }).Schedule(19s, GROUP_HUMAN, [this](TaskContext context)
++    {
++        _surgeWindow = false;
++        context.Repeat(18s);
++    });
++    me->SetCanDualWield(true);
++    scheduler.Schedule(10s, GROUP_HUMAN, [this](TaskContext context)
++    {
++        // One successful debuff normally lasts through the swap. Never chase a
++        // new victim with a one-second retry after a miss or a tank death.
++        if (me->GetVictim() && !me->GetVictim()->HasAura(SPELL_MANGLE, me->GetGUID()))
++            DoCastVictim(SPELL_MANGLE);
++        context.Repeat(16s);
++    }).Schedule(16s, GROUP_HUMAN, [this](TaskContext context)
++    {
++        Talk(SAY_SURGE);
++        DoCastRandomTarget(SPELL_SURGE, 0, 45.0f, true, false, false);
++        context.Repeat(18s);
++    }).Schedule(21s, GROUP_HUMAN, [this](TaskContext context)
++    {
++        // 42384 already chains to a second unit and divides damage in the core.
++        DoCastVictim(SPELL_BRUTALSWIPE);
++        context.Repeat(18s);
++    }).Schedule(45s, 50s, GROUP_HUMAN, [this](TaskContext)
++    {
++        ShapeShift(_bearForm);
++    });
++}
++
++void RebornBear()
++{
++    _surgeWindow = false;
++    me->TextEmote("巨熊形态！未中裂伤的坦克接手，裂伤会使流血伤害翻倍！", nullptr, true);
++    scheduler.Schedule(5s, GROUP_BEAR, [this](TaskContext)
++    {
++        // 42389 itself doubles bleeds. Do not add a second instant Rend Flesh.
++        DoCastVictim(SPELL_LACERATINGSLASH);
++    }).Schedule(12s, GROUP_BEAR, [this](TaskContext context)
++    {
++        DoCastVictim(SPELL_RENDFLESH);
++        context.Repeat(13s);
++    }).Schedule(17s, GROUP_BEAR, [this](TaskContext)
++    {
++        _roarWindow = true;
++        me->TextEmote("3秒后震耳咆哮，全团沉默2秒，提前补满坦克！", nullptr, true);
++    }).Schedule(20s, GROUP_BEAR, [this](TaskContext)
++    {
++        DoCastSelf(SPELL_DEAFENINGROAR);
++    }).Schedule(24s, GROUP_BEAR, [this](TaskContext)
++    {
++        _roarWindow = false;
++    }).Schedule(30s, GROUP_BEAR, [this](TaskContext)
++    {
++        ShapeShift(_bearForm);
++    });
++}
+diff --git a/src/ZA10Pressure.h b/src/ZA10Pressure.h
+new file mode 100644
+--- /dev/null
++++ b/src/ZA10Pressure.h
+@@ -0,0 +1,164 @@
++#pragma once
++#include "ZA25.h"
++#include "ZA10Tanks.h"
++#include "Creature.h"
++#include "Log.h"
++#include "SpellDefines.h"
++#include "Timer.h"
++#include <array>
++
++namespace ZA25
++{
++struct Pulse
++{
++    uint32 spell, raid;
++};
++
++inline Pulse HealingPulse(uint32 entry)
++{
++    switch (entry)
++    {
++        case 23574: return {43137, 335};
++        case 23576: return {16243, 1380};
++        case 23578: return {65722, 1460};
++        case 23577: case 24144: return {16243, 1390};
++        case 24239: return {16243, 740};
++        case 23863: return {65722, 900};
++        default: return {};
++    }
++}
++
++// Owned by a single encounter callback. Keep slots through deaths and
++// resurrections. No GUIDs or timers shared between instances or pulls.
++struct PulseCycle
++{
++    std::array<ObjectGuid, 10> slots{};
++    uint32 last = 0, turn = 0;
++    unsigned casts = 0, skipped = 0, failed = 0;
++};
++
++inline bool DangerousAura(Player* player)
++{
++    return player->HasAura(43648) || player->HasAura(42395) || player->HasAura(42397) ||
++        player->HasAura(44008) || player->HasAura(43093) || player->HasAura(43153) ||
++        player->HasAura(43303) || player->HasAura(42398);
++}
++
++// Only the ordinary raid pulse uses these exclusions.
++inline bool PulseProtected(Creature* boss, Player* player)
++{
++    bool const late = boss->GetEntry() == 24239 || boss->GetEntry() == 23863;
++    return player->GetHealthPct() < (late ? 90.f : 75.f) || DangerousAura(player) ||
++        (boss->GetVictim() == player && (late || boss->getAttackTimer(BASE_ATTACK) < 600));
++}
++
++// Owned by the boss AI. Independent of raid batches, casting validators,
++// cancels on phase changes, target swaps and the boss's current victim.
++struct TankClock
++{
++    uint32 elapsed = 0;
++    unsigned ticks = 0, casts = 0, active = 0, failed = 0;
++
++    void Update(Creature* boss, uint32 diff)
++    {
++        if (!Active(boss) || !boss->IsAlive() || !boss->IsEngaged())
++        {
++            *this = {};
++            return;
++        }
++        elapsed += diff;
++        if (elapsed < 1000)
++            return;
++        // Each map update can dispatch at most one tick, even after a stall.
++        elapsed %= 1000;
++        for (auto const& ref : boss->GetMap()->GetPlayers())
++        {
++            Player* p = ref.GetSource();
++            if (!p || !p->IsInWorld() || !p->IsAlive() || p->IsGameMaster() || p->IsBeingTeleported() ||
++                !boss->IsInMap(p) || !boss->InSamePhase(p) || !boss->IsEngagedBy(p) || !Tank(p) ||
++                !boss->IsValidAttackTarget(p) || boss->GetExactDist(p) > 80.f || !boss->IsWithinLOSInMap(p))
++                continue;
++            bool const current = boss->GetVictim() == p;
++            CastSpellExtraArgs args(TRIGGERED_FULL_MASK);
++            args.AddSpellBP0(current ? 4600 : 4200);
++            if (boss->CastSpell(p, 65722, args) != SPELL_CAST_OK)
++                ++failed;
++            else
++            {
++                ++casts;
++                active += current;
++            }
++        }
++        if (++ticks == 5)
++        {
++            LOG_INFO("server.za25", "ZA10 tank: instance={} boss={} spell=65722 ticks=5 casts={} activeTank={} failed={}",
++                boss->GetInstanceId(), boss->GetEntry(), casts, active, failed);
++            ticks = casts = active = failed = 0;
++        }
++    }
++};
++
++// One batch per interval, three batches for a full raid. The last two bosses
++// already have native raid-wide pressure and keep longer recovery intervals.
++constexpr uint32 PulseInterval(uint32 entry)
++{
++    switch (entry)
++    {
++        case 23574: case 23578: return 400;
++        case 23576: return 450;
++        case 23577: case 24144: return 650;
++        default: return 1500;
++    }
++}
++
++inline void PulseRaid(Creature* boss, PulseCycle& cycle, ObjectGuid protectedTarget = {})
++{
++    if (!Active(boss) || !boss->IsAlive() || !boss->IsEngaged() || boss->HasUnitState(UNIT_STATE_CASTING))
++        return;
++    uint32 const entry = boss->GetEntry();
++    // Zul'jin stops attacking and stays passive during Energy Storm.
++    if (!boss->GetVictim() && !(entry == 23863 && boss->HasAura(43983)))
++        return;
++    Pulse const pulse = HealingPulse(entry);
++    uint32 const now = getMSTime();
++    // TaskScheduler may deliver overdue events together after a channel or stall.
++    if (!pulse.spell || (entry == 23577 && boss->HasAura(43139)) ||
++        (cycle.turn && now - cycle.last < PulseInterval(entry) - 80u))
++        return;
++    cycle.last = now;
++    unsigned const batch = cycle.turn++ % 3;
++    for (auto const& ref : boss->GetMap()->GetPlayers())
++    {
++        Player* player = ref.GetSource();
++        if (!player || !player->IsInWorld() || player->IsGameMaster() || player->IsBeingTeleported() ||
++            !boss->IsInMap(player) || !boss->InSamePhase(player))
++            continue;
++        unsigned slot = 0;
++        while (slot < cycle.slots.size() && cycle.slots[slot] && cycle.slots[slot] != player->GetGUID())
++            ++slot;
++        if (slot == cycle.slots.size())
++            continue;
++        cycle.slots[slot] = player->GetGUID();
++        if (slot % 3 != batch || !player->IsAlive() || !boss->IsEngagedBy(player) || Tank(player) ||
++            !boss->IsValidAttackTarget(player) || boss->GetExactDist(player) > 80.f || !boss->IsWithinLOSInMap(player))
++            continue;
++        if (player->GetGUID() == protectedTarget || PulseProtected(boss, player))
++        {
++            ++cycle.skipped;
++            continue;
++        }
++        CastSpellExtraArgs args(TRIGGERED_FULL_MASK);
++        args.AddSpellBP0(pulse.raid);
++        if (boss->CastSpell(player, pulse.spell, args) != SPELL_CAST_OK)
++            ++cycle.failed;
++        else
++            ++cycle.casts;
++    }
++    if (batch == 2)
++    {
++        LOG_INFO("server.za25", "ZA10 pulse: instance={} boss={} spell={} casts={} skipped={} failed={}",
++            boss->GetInstanceId(), entry, pulse.spell, cycle.casts, cycle.skipped, cycle.failed);
++        cycle.casts = cycle.skipped = cycle.failed = 0;
++    }
++}
++}
+diff --git a/src/ZA10Riders.inc b/src/ZA10Riders.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA10Riders.inc
+@@ -0,0 +1,95 @@
++// Heroic only. The two landings are about 61 yards apart. Use the spawn's
++// home position so a rider pulled down the stairs still belongs to its wave.
++bool RidersNearby(bool upper) const
++{
++    float const y = upper ? 1315.f : 1376.f;
++    for (auto const& ref : me->GetMap()->GetPlayers())
++    {
++        Player* p = ref.GetSource();
++        if (p && p->IsAlive() && p->IsInWorld() && !p->IsGameMaster() && !p->IsBeingTeleported() &&
++            me->InSamePhase(p) && p->GetExactDist(-80.f, y, 41.f) <= 32.f)
++            return true;
++    }
++    return false;
++}
++
++void AwaitRiders(bool upper)
++{
++    _active = false; // Do not run the classic proximity handler for these waves.
++    _introScheduler.Schedule(6s, [this, upper](TaskContext context)
++    {
++        if (!RidersNearby(upper))
++        {
++            context.Repeat(1s);
++            return;
++        }
++        me->SetFacingTo(1.54f);
++        SendRiders(upper);
++    });
++}
++
++void SendRiders(bool upper)
++{
++    _active = false;
++    float const y = upper ? 1315.f : 1376.f;
++    me->GetMap()->LoadGrid(-80.f, y);
++    std::vector<ObjectGuid> ids;
++    unsigned riders = 0, mounted = 0;
++    // Once per wave, select the existing spawns even if they are already in combat.
++    for (auto const& spawn : me->GetMap()->GetCreatureBySpawnIdStore())
++    {
++        Creature* guard = spawn.second;
++        if (guard->GetEntry() != NPC_AMANISHI_WARBRINGER && (!upper || guard->GetEntry() != NPC_AMANISHI_MEDICINE_MAN))
++            continue;
++        if (!guard->IsAlive() || !me->InSamePhase(guard) || guard->GetHomePosition().GetExactDist(-80.f, y, 41.f) > 14.f)
++            continue;
++        ids.push_back(guard->GetGUID());
++        if (guard->GetEntry() == NPC_AMANISHI_WARBRINGER)
++        {
++            ++riders;
++            mounted += guard->IsMounted();
++        }
++    }
++    for (ObjectGuid const& id : ids)
++        if (Creature* guard = me->GetMap()->GetCreature(id))
++            if (!guard->IsInCombat())
++                guard->SetInCombatWithZone();
++    Talk(upper ? SAY_WAVE4 : SAY_WAVE3);
++    LOG_INFO("server.za25", "ZA10 riders: instance={} wave={} guards={} riders={} mounted={}",
++        me->GetInstanceId(), upper ? 4 : 3, ids.size(), riders, mounted);
++
++    // Never retain Creature pointers across updates. A reset cancels this task.
++    _introScheduler.Schedule(1s, [this, upper, ids](TaskContext context)
++    {
++        bool alive = false, fighting = false;
++        for (ObjectGuid const& id : ids)
++            if (Creature* guard = me->GetMap()->GetCreature(id))
++                if (guard->IsAlive())
++                {
++                    alive = true;
++                    fighting |= guard->IsInCombat() || guard->isMoving();
++                }
++        if (alive)
++        {
++            if (fighting)
++                context.Repeat(1s);
++            else
++                AwaitRiders(upper); // Retry after an evade, including a partial wipe.
++            return;
++        }
++        if (!upper)
++        {
++            Talk(SAY_RUN_AWAY);
++            me->GetMotionMaster()->MoveWaypoint(me->GetEntry() * 100 + 3, false);
++            _phase = PHASE_SEND_GUARDS_4;
++            AwaitRiders(true);
++            return;
++        }
++        _phase = PHASE_START_COMBAT;
++        _ranIntro = true;
++        me->SetHomePosition(me->GetPosition());
++        me->SetImmuneToAll(false);
++        me->SetReactState(REACT_AGGRESSIVE);
++        LOG_INFO("server.za25", "ZA10 riders: instance={} guards cleared, boss ready", me->GetInstanceId());
++    });
++}
+diff --git a/src/ZA10Route.inc b/src/ZA10Route.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA10Route.inc
+@@ -0,0 +1,118 @@
++// Included in instance_zulaman_InstanceMapScript. State is private to this lockout.
++uint32 _routeCheck = 0;
++uint8 _emptyChecks = 0;
++bool _watchHawks = false, _trainerDefeated = false;
++ObjectGuid _trainer;
++
++Creature* LiveSpawn(uint32 spawn, uint32 entry)
++{
++    auto range = instance->GetCreatureBySpawnIdStore().equal_range(spawn);
++    for (auto it = range.first; it != range.second; ++it)
++        if (it->second->GetEntry() == entry && it->second->IsAlive() && it->second->IsInWorld())
++            return it->second;
++    return nullptr;
++}
++
++// Dynamic spawns lose their runtime GUID when removed. Snapshot only pending
++// spawn IDs, since both Respawn and ForceCreatureRespawn mutate the map index.
++void RestoreRouteSpawns(bool eggs)
++{
++    std::vector<uint32> pending;
++    for (auto const& row : instance->GetCreatureRespawnTimes())
++    {
++        auto const* data = sObjectMgr->GetCreatureData(row.first);
++        if (!data || data->mapid != 568 || !(data->spawnMask & 4))
++            continue;
++        bool const gauntlet = data->id == NPC_AMANISHI_LOOKOUT || data->id == NPC_EAGLE_TRASH_AGGRO_TRIGGER ||
++            data->id == NPC_AMANISHI_PROTECTOR || (data->id == NPC_AMANISHI_WIND_WALKER && data->posZ >= 26.f);
++        if (eggs ? data->id == 23817 : gauntlet)
++            pending.push_back(row.first);
++    }
++    unsigned restored = 0;
++    for (uint32 spawn : pending)
++    {
++        auto range = instance->GetCreatureBySpawnIdStore().equal_range(spawn);
++        Creature* legacy = nullptr;
++        bool alive = false;
++        for (auto it = range.first; it != range.second; ++it)
++        {
++            alive |= it->second->IsAlive();
++            if (it->second->IsRespawnCompatibilityMode())
++                legacy = it->second;
++        }
++        if (alive)
++            continue;
++        if (legacy)
++            legacy->Respawn(true);
++        else
++            instance->ForceCreatureRespawn(spawn);
++        ++restored;
++    }
++    LOG_INFO("server.za25", "ZA10 restore: instance={} eggs={} queued={}", instance->GetInstanceId(), eggs, restored);
++}
++
++void UpdateHawkPack()
++{
++    // The two roaming 23834 spawns on the southern ledge are separate from
++    // the hut packs and the hatchlings inside the boss arena.
++    Creature* left = LiveSpawn(89122, 23834);
++    Creature* right = LiveSpawn(89123, 23834);
++    Creature* trainer = instance->GetCreature(_trainer);
++    if (!left && !right)
++    {
++        _watchHawks = false;
++        return;
++    }
++    if (!trainer && !_trainerDefeated && left && right)
++    {
++        trainer = instance->SummonCreature(23774, Position(-93.2f, 1111.4f, 5.6f, 0.96f));
++        if (trainer)
++        {
++            _trainer = trainer->GetGUID();
++            LOG_INFO("server.za25", "ZA10 hawk pack: instance={} trainer=23774", instance->GetInstanceId());
++        }
++    }
++    Creature* pack[] = {left, right, trainer};
++    for (Creature* mob : pack)
++        if (mob && mob->IsAlive() && mob->GetVictim())
++        {
++            Unit* victim = mob->GetVictim();
++            for (Creature* ally : pack)
++                if (ally && ally->IsAlive() && !ally->IsEngaged() && ally->IsValidAttackTarget(victim))
++                    ally->EngageWithTarget(victim);
++            break;
++        }
++}
++
++void UpdateHeroicRoute(uint32 diff)
++{
++    if (!_watchHawks && _akilzonGauntlet != IN_PROGRESS)
++        return;
++    if (_routeCheck > diff)
++    {
++        _routeCheck -= diff;
++        return;
++    }
++    _routeCheck = 1000;
++    if (_watchHawks)
++        UpdateHawkPack();
++    if (_akilzonGauntlet != IN_PROGRESS)
++        return;
++    // A single guard evading is not a wipe. Give returning runners time to
++    // cross the entrance, and ignore dead players, observers and feign death.
++    for (auto const& ref : instance->GetPlayers())
++    {
++        Player* p = ref.GetSource();
++        if (!p || !p->IsAlive() || !p->IsInWorld() || p->IsGameMaster() || p->IsBeingTeleported() ||
++            p->HasAuraType(SPELL_AURA_FEIGN_DEATH))
++            continue;
++        if (p->GetPositionX() >= 180.f && p->GetPositionX() <= 335.f && p->GetPositionY() >= 1330.f &&
++            p->GetPositionY() <= 1510.f && p->GetPositionZ() >= 20.f)
++        {
++            _emptyChecks = 0;
++            return;
++        }
++    }
++    if (++_emptyChecks >= 6)
++        ResetAkilzonGauntlet();
++}
+diff --git a/src/ZA10Tanks.h b/src/ZA10Tanks.h
+new file mode 100644
+--- /dev/null
++++ b/src/ZA10Tanks.h
+@@ -0,0 +1,28 @@
++#pragma once
++#include "Group.h"
++#include "Player.h"
++
++namespace ZA25
++{
++// Raid assignments are often unset for Playerbots. Use actual Wrath tank stances too.
++inline bool Tank(Player const* p)
++{
++    if (p->HasAura(71) || p->HasAura(5487) || p->HasAura(9634) || p->HasAura(25780) || p->HasAura(48263))
++        return true;
++    if (Group const* group = p->GetGroup())
++        for (auto const& member : group->GetMemberSlots())
++            if (member.guid == p->GetGUID())
++                return (member.flags & MEMBER_FLAG_MAINTANK) || (member.roles & 0x02); // LFG tank
++    return false;
++}
++
++inline bool CanShare(Unit* boss, Player* primary, Player* partner, SpellInfo const* spell)
++{
++    return primary && partner && primary != partner && primary->IsInSameRaidWith(partner) &&
++        partner->IsAlive() && partner->IsInWorld() && !partner->IsGameMaster() && !partner->IsBeingTeleported() &&
++        boss->IsInMap(partner) && boss->InSamePhase(partner) && boss->IsEngagedBy(partner) &&
++        boss->HasInArc(3.14159265f, partner) && boss->IsWithinMeleeRange(partner) &&
++        primary->GetExactDist(partner) <= 10.0f && boss->IsWithinLOSInMap(partner) &&
++        !partner->IsImmunedToDamage(boss, spell) && !partner->IsImmunedToSpell(spell, boss) && Tank(partner);
++}
++}
+diff --git a/src/ZA25.h b/src/ZA25.h
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++#include "Map.h"
++#include "Unit.h"
++
++namespace ZA25
++{
++// Loaded before map threads start. The mode and map are deliberately not configurable.
++struct Settings
++{
++    bool enabled = true, timed = true, bear = true;
++    uint32 minutes = 25, staticTargets = 2, bomb = 30000, surge = 24000, bleed = 5500;
++    uint32 nalorakk = 18000000, akilzon = 20000000, janalai = 23000000;
++    uint32 halazzi = 26000000, hexlord = 28000000, zuljin = 38000000;
++    float bossHP = 0.45f, trashHP = 0.45f, bossMelee = 2.0f, trashMelee = 1.20f, bossSpells = 1.30f, trashSpells = 1.15f;
++};
++inline Settings cfg;
++
++inline bool Active(Map const* map)
++{
++    return map && map->GetId() == 568 && map->GetDifficulty() == RAID_DIFFICULTY_10MAN_HEROIC && cfg.enabled;
++}
++
++inline bool Active(Unit const* unit)
++{
++    return unit && Active(unit->FindMap());
++}
++}
+diff --git a/src/ZA25Akilzon.inc b/src/ZA25Akilzon.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Akilzon.inc
+@@ -0,0 +1,195 @@
++// Included inside boss_akilzon. Keep the one-minute rhythm used by the bot strategy.
++void CancelStorm()
++{
++    _cycloneGUID.Clear();
++    me->InterruptNonMeleeSpells(false, SPELL_ELECTRICAL_STORM);
++    SetWeather(WEATHER_STATE_FINE, 0.0f);
++    _isRaining = false;
++}
++
++void EndStorm()
++{
++    ObjectGuid target = _cycloneGUID;
++    _cycloneGUID.Clear(); // suppress the expiry callback during a wipe or kill
++    if (target)
++        if (Unit* player = ObjectAccessor::GetUnit(*me, target))
++            player->RemoveAurasDueToSpell(SPELL_ELECTRICAL_STORM, me->GetGUID());
++    for (auto& bird : _birdGUIDs)
++        bird.Clear();
++}
++
++Unit* PickConductor(float range)
++{
++    if (Unit* player = SelectTarget(SelectTargetMethod::Random, 0, range, true, false, -int32(SPELL_GUST_OF_WIND)))
++        return player;
++    return SelectTarget(SelectTargetMethod::Random, 0, range, true);
++}
++
++bool CanStrike() const
++{
++    return !_cycloneGUID && me->IsAlive() && me->IsEngaged() && !me->HasUnitState(UNIT_STATE_CASTING);
++}
++
++ObjectGuid _markedForLightning;
++
++void BeginTempest()
++{
++    _markedForLightning.Clear();
++    // Separate the strike, static splash, chain and gather windows. Schedule by cycle
++    // rather than letting randomized intervals drift into the wind-up to the storm.
++    for (uint32 seconds : { 10u, 28u, 47u })
++        scheduler.Schedule(Seconds(seconds), [this](TaskContext context)
++        {
++            if (CanStrike())
++                if (Unit* target = PickConductor(60.0f))
++                {
++                    _markedForLightning = target->GetGUID();
++                    me->m_Events.AddEventAtOffset([this, guid = _markedForLightning]
++                    {
++                        if (_markedForLightning == guid)
++                            _markedForLightning.Clear();
++                    }, 4s);
++                    me->TextEmote(std::string("召唤闪电盯上了 ") + target->GetName() + "！", target, true);
++                    me->m_Events.AddEventAtOffset([this, guid = target->GetGUID()]
++                    {
++                        Unit* marked = ObjectAccessor::GetUnit(*me, guid);
++                        if (CanStrike() && marked && marked->IsAlive() && me->IsValidAttackTarget(marked))
++                            DoCast(marked, SPELL_CALL_LIGHTNING, true);
++                    }, 2s);
++                }
++            context.Repeat(1min);
++        });
++
++    for (uint32 seconds : { 15u, 36u })
++        scheduler.Schedule(Seconds(seconds), [this](TaskContext context)
++        {
++            if (CanStrike())
++            {
++                std::list<Unit*> pool;
++                SelectTargetList(pool, 10, SelectTargetMethod::Random, 0, 60.0f, true, false);
++                // 44008 hits everyone in 12 yards. Do not stack multiple splashes on one group.
++                std::vector<Unit*> chosen;
++                while (!pool.empty() && chosen.size() < ZA25::cfg.staticTargets)
++                {
++                    Unit* player = Acore::Containers::SelectRandomContainerElement(pool);
++                    chosen.push_back(player);
++                    pool.remove_if([player](Unit* other) { return player->GetExactDist2d(other) <= 24.0f; });
++                }
++                for (Unit* player : chosen)
++                    DoCast(player, SPELL_STATIC_DISRUPTION, true);
++            }
++            context.Repeat(1min);
++        });
++
++    for (uint32 seconds : { 19u, 41u })
++        scheduler.Schedule(Seconds(seconds), [this](TaskContext context)
++        {
++            if (CanStrike())
++                if (Unit* player = PickConductor(29.0f))
++                    DoCast(player, SPELL_CHAIN_LIGHTNING);
++            context.Repeat(1min);
++        });
++
++    // Leave the warning, storm and landing windows free of maintenance damage.
++    scheduler.Schedule(12s, [this, cycle = ZA25::PulseCycle{}](TaskContext context) mutable
++    {
++        constexpr uint32 interval = ZA25::PulseInterval(23574);
++        static_assert(60000 % interval == 0);
++        if ((context.GetRepeatCounter() % (60000 / interval)) * interval < 39000 && CanStrike())
++            ZA25::PulseRaid(me, cycle, _markedForLightning);
++        context.Repeat(Milliseconds(interval));
++    });
++    scheduler.Schedule(24s, [this](TaskContext context)
++    {
++        if (CanStrike())
++            DoCastRandomTarget(SPELL_GUST_OF_WIND, 0, 0.0f, true, false, false);
++        context.Repeat(1min);
++    });
++    // Retain tank pressure. Below half health add a staggered volley of two bolts.
++    scheduler.Schedule(3s, [this](TaskContext context)
++    {
++        if (CanStrike() && scheduler.GetNextGroupOccurrence(GROUP_ELECTRICAL_STORM) > 10s)
++            DoCastVictim(SPELL_CALL_LIGHTNING);
++        context.Repeat(20s);
++    });
++    scheduler.Schedule(32s, [this](TaskContext context)
++    {
++        if (CanStrike() && me->HealthBelowPct(50))
++        {
++            me->TextEmote("埃基尔松释放雷霆齐射！", nullptr, true);
++            std::list<Unit*> volley;
++            SelectTargetList(volley, 2, SelectTargetMethod::Random, 0, 60.0f, true, false);
++            uint32 delay = 0;
++            for (Unit* target : volley)
++                me->m_Events.AddEventAtOffset([this, guid = target->GetGUID()]
++                {
++                    Unit* player = ObjectAccessor::GetUnit(*me, guid);
++                    if (CanStrike() && player && player->IsAlive() && me->IsValidAttackTarget(player))
++                        DoCast(player, SPELL_ZAP, true);
++                }, Milliseconds(350 * ++delay));
++        }
++        context.Repeat(1min);
++    });
++    scheduler.Schedule(51s, [this](TaskContext context)
++    {
++        SetWeather(WEATHER_STATE_HEAVY_RAIN, 0.9999f);
++        _isRaining = true;
++        me->TextEmote("暴雨将至，准备在风暴目标脚下集合！", nullptr, true);
++        context.Repeat(1min);
++    });
++    scheduler.Schedule(1min, GROUP_ELECTRICAL_STORM, [this](TaskContext context)
++    {
++        context.Repeat(1min);
++        std::list<Unit*> pool;
++        SelectTargetList(pool, 10, SelectTargetMethod::Random, 0, 60.0f, true, true, -int32(SPELL_GUST_OF_WIND));
++        pool.remove_if([this](Unit* unit)
++        {
++            Player* player = unit->ToPlayer();
++            return !player || !player->IsAlive() || player->IsBeingTeleported() || player->GetTransport() ||
++                player->GetVehicle() || !me->InSamePhase(player) || !me->IsWithinLOSInMap(player) ||
++                player->HasAura(SPELL_ELECTRICAL_STORM);
++        });
++        if (pool.empty())
++        {
++            CancelStorm();
++            return;
++        }
++        Unit* target = Acore::Containers::SelectRandomContainerElement(pool);
++        _cycloneGUID = target->GetGUID();
++        // The 43648 hit link already creates 44007 at the feet, before the first movement update.
++        SpellCastResult result = me->CastSpell(target, SPELL_ELECTRICAL_STORM);
++        if (result != SPELL_CAST_OK)
++        {
++            LOG_WARN("server.za25", "ZA25 storm: channel rejected ({})", uint32(result));
++            CancelStorm();
++            return;
++        }
++        me->TextEmote(std::string("电能风暴！向 ") + target->GetName() + " 脚下集合！圈内第3、6秒有闪电，注意团疗！", target, true);
++        // An accepted cast can still miss or be immune. Don't run the eagle phase for a missed hit.
++        me->m_Events.AddEventAtOffset([this, guid = _cycloneGUID]
++        {
++            if (!guid || _cycloneGUID != guid)
++                return;
++            Unit* player = ObjectAccessor::GetUnit(*me, guid);
++            if (!player || !player->HasAura(SPELL_ELECTRICAL_STORM, me->GetGUID()))
++            {
++                LOG_WARN("server.za25", "ZA25 storm: no channel aura after cast");
++                CancelStorm();
++            }
++        }, 750ms);
++        me->m_Events.AddEventAtOffset([this, guid = _cycloneGUID]
++        {
++            if (!guid || _cycloneGUID != guid)
++                return;
++            if (Unit* player = ObjectAccessor::GetUnit(*me, guid))
++                player->RemoveAurasDueToSpell(SPELL_ELECTRICAL_STORM, me->GetGUID());
++            if (_cycloneGUID)
++                CancelStorm();
++        }, 9s);
++    });
++    me->m_Events.AddEventAtOffset([this]
++    {
++        Talk(SAY_ENRAGE);
++        DoCastSelf(SPELL_BERSERK, true);
++    }, 6min);
++}
+diff --git a/src/ZA25Entrance.cpp b/src/ZA25Entrance.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Entrance.cpp
+@@ -0,0 +1,140 @@
++#include "ZA25Entrance.h"
++#include "ZA25.h"
++#include "AreaTriggerScript.h"
++#include "Chat.h"
++#include "DBCStores.h"
++#include "GameObject.h"
++#include "GameObjectScript.h"
++#include "Group.h"
++#include "InstancePackets.h"
++#include "ObjectMgr.h"
++#include "Player.h"
++#include "ScriptedGossip.h"
++#include "World.h"
++#include "WorldSession.h"
++#ifdef ZA25_WITH_PLAYERBOTS
++#include "PlayerbotMgr.h"
++#endif
++
++namespace ZA25::Entrance
++{
++static_assert(RAID_DIFFICULTY_10MAN_NORMAL == 0 && RAID_DIFFICULTY_10MAN_HEROIC == 2);
++
++static bool Message(Player* player, char const* text)
++{
++    ChatHandler(player->GetSession()).SendSysMessage(text);
++    return true;
++}
++
++class ClassicDoor final : public AreaTriggerScript
++{
++public:
++    ClassicDoor() : AreaTriggerScript("at_za25_classic_door") { }
++
++    bool OnTrigger(Player* player, AreaTrigger const* trigger) override
++    {
++        if (trigger->entry != ClassicTrigger || player->GetMapId() != 530)
++            return false;
++        bool bot = false;
++#ifdef ZA25_WITH_PLAYERBOTS
++        bot = sPlayerbotsMgr.GetPlayerbotAI(player) != nullptr;
++#endif
++        Group* group = player->GetGroup();
++        Difficulty personal = player->GetRaidDifficulty();
++        if (UseOriginal(player->IsAlive(), bot, personal, group ? group->GetRaidDifficulty() : personal))
++            return false;
++        return Message(player, "原门通往70级祖阿曼。请设为10人普通后重新走入，或右键旁边的80级再临传送门。");
++    }
++};
++
++class Portal final : public GameObjectScript
++{
++    static constexpr uint32 SwitchAndEnter = GOSSIP_ACTION_INFO_DEF + 2;
++    static constexpr Difficulty Mode = RAID_DIFFICULTY_10MAN_HEROIC;
++
++    static bool Interact(Player* player, GameObject* portal, bool confirmed)
++    {
++        if (portal->GetMapId() != 530 || player->FindMap() != portal->FindMap() ||
++            !player->IsWithinDistInMap(portal, INTERACTION_DISTANCE) || !player->IsAlive() ||
++            player->IsBeingTeleported() || player->IsInFlight() || player->IsInCombat())
++            return Message(player, "请脱离战斗后靠近再临传送门。");
++
++        Group* group = player->GetGroup();
++        if ((group && (group->isBGGroup() || group->isBFGroup() || group->isLFGGroup())) ||
++            ((!group || !group->isRaidGroup()) && !sWorld->getBoolConfig(CONFIG_INSTANCE_IGNORE_RAID)))
++            return Message(player, "请先组建普通团队，再使用传送门。");
++
++        AreaTriggerTeleport const* target = sObjectMgr->GetAreaTriggerTeleport(ClassicTrigger);
++        MapDifficulty const* mode = GetMapDifficultyData(568, Mode);
++        if (!target || target->target_mapId != 568 || !mode || mode->maxPlayers != 10)
++            return Message(player, "祖阿曼·再临入口数据尚未就绪，请联系管理员。");
++
++        Difficulty personal = player->GetRaidDifficulty();
++        Decision decision = Decide(portal->GetEntry(), player->GetLevel(), cfg.enabled, personal,
++            group ? group->GetRaidDifficulty() : personal, !group || group->IsLeader(player->GetGUID()));
++        switch (decision)
++        {
++            case Decision::Unavailable: return Message(player, "再临传送门当前未开放。");
++            case Decision::Level: return Message(player, "祖阿曼·再临需要达到80级。");
++            case Decision::Desynced: return Message(player, "你的难度与团队不同步，请等待同步后重试。");
++            case Decision::LeaderOnly: return Message(player, "请让团长先选择10人英雄难度。");
++            case Decision::Switch:
++                if (!confirmed)
++                {
++                    AddGossipItemFor(player, GOSSIP_ICON_BATTLE, "切换到10人英雄并进入祖阿曼·再临（80级）",
++                        RebornPortal, SwitchAndEnter,
++                        "此操作会更改团队副本难度，可能重置未锁定的团队副本。仅传送你本人。确认切换并进入？", 0, false);
++                    SendGossipMenuFor(player, DEFAULT_GOSSIP_MESSAGE, portal->GetGUID());
++                    return true;
++                }
++                if (group)
++                    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
++                        if (Player* member = ref->GetSource())
++                            if (!member->IsInWorld() || member->IsBeingTeleported() || member->GetMap()->IsRaid())
++                                return Message(player, "请等所有团员离开团队副本并完成传送后再切换。");
++                {
++                    // Run the standard difficulty handler only from the confirmed gossip selection.
++                    WorldPackets::Instance::SetRaidDifficultyClient request{WorldPacket(MSG_SET_RAID_DIFFICULTY)};
++                    request.Mode = Mode;
++                    player->GetSession()->HandleSetRaidDifficultyOpcode(request);
++                }
++                if (player->GetRaidDifficulty() != Mode || (group && group->GetRaidDifficulty() != Mode))
++                    return Message(player, "难度切换未成功，已取消传送。请检查切换冷却及团员状态。");
++                break;
++            case Decision::Enter:
++                if (confirmed)
++                    return Message(player, "团队难度已变化，请重新点击传送门。");
++                break;
++        }
++
++        // Normal far teleport retains MapMgr::PlayerCannotEnter, including bind and capacity checks.
++        if (!player->TeleportTo(568, target->target_X, target->target_Y, target->target_Z, target->target_Orientation))
++            return Message(player, "未能进入祖阿曼，请检查副本进度、人数和战斗状态。当前团队难度为10人英雄。");
++        return true;
++    }
++
++public:
++    Portal() : GameObjectScript("go_za25_portal") { }
++
++    bool OnGossipHello(Player* player, GameObject* portal) override
++    {
++        ClearGossipMenuFor(player);
++        return Interact(player, portal, false);
++    }
++
++    bool OnGossipSelect(Player* player, GameObject* portal, uint32 sender, uint32 action) override
++    {
++        ClearGossipMenuFor(player);
++        CloseGossipMenuFor(player);
++        if (sender != RebornPortal || action != SwitchAndEnter)
++            return true;
++        return Interact(player, portal, true);
++    }
++};
++}
++
++void RegisterZA25Entrance()
++{
++    new ZA25::Entrance::ClassicDoor();
++    new ZA25::Entrance::Portal();
++}
+diff --git a/src/ZA25Entrance.h b/src/ZA25Entrance.h
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Entrance.h
+@@ -0,0 +1,29 @@
++#pragma once
++
++namespace ZA25::Entrance
++{
++constexpr unsigned ClassicTrigger = 4738;
++constexpr unsigned RebornPortal = 956880;
++
++enum class Decision { Unavailable, Level, Desynced, LeaderOnly, Switch, Enter };
++
++constexpr bool UseOriginal(bool alive, bool bot, unsigned personal, unsigned team)
++{
++    // Preserve the native corpse and AI paths. The core still checks access and binds.
++    return !alive || bot || (personal == 0 && team == 0);
++}
++
++constexpr Decision Decide(unsigned entry, unsigned level, bool enabled, unsigned personal,
++                          unsigned team, bool canSwitch)
++{
++    if (entry != RebornPortal || !enabled)
++        return Decision::Unavailable;
++    if (level < 80)
++        return Decision::Level;
++    if (personal != team)
++        return Decision::Desynced;
++    if (personal == 2)
++        return Decision::Enter;
++    return canSwitch ? Decision::Switch : Decision::LeaderOnly;
++}
++}
+diff --git a/src/ZA25Hostage.inc b/src/ZA25Hostage.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Hostage.inc
+@@ -0,0 +1,26 @@
++// Replaces only the ZA25 gossip action. A failed summon is retryable.
++if (ZA25::Active(creature))
++{
++    InstanceScript* run = creature->GetInstanceScript();
++    if (!run || action != GOSSIP_ACTION_INFO_DEF + 1 || !ZA25::cfg.timed)
++        return true;
++    uint32 flags = run->GetPersistentData(DATA_CHEST_COUNT);
++    for (uint32 i = 0; i < 4; ++i)
++    {
++        if (HostageEntry[i] != creature->GetEntry())
++            continue;
++        uint32 tier = ZA25::ClaimTier(flags, i);
++        if (!tier || !run->IsBossDone(i))
++            return true;
++        uint32 entry = 956800 + (tier == 4 && !ZA25::cfg.bear ? 5 : tier);
++        if (GameObject* chest = creature->SummonGameObject(entry, creature->GetPositionX() - 2.0f,
++            creature->GetPositionY(), creature->GetPositionZ(), 0, 0, 0, 0, 1, 0))
++        {
++            run->StorePersistentData(DATA_CHEST_COUNT, flags | (16u << i));
++            creature->RemoveNpcFlag(UNIT_NPC_FLAG_GOSSIP);
++            chest->RemoveFlag(GAMEOBJECT_FLAGS, GO_FLAG_LOCKED);
++        }
++        break;
++    }
++    return true;
++}
+diff --git a/src/ZA25Rules.h b/src/ZA25Rules.h
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Rules.h
+@@ -0,0 +1,26 @@
++#pragma once
++#include <cstdint>
++
++namespace ZA25
++{
++// Instance save: slot 0 = Unix deadline (1 means closed); slot 1 = saved/claimed bit masks.
++constexpr unsigned Saved = 15;
++constexpr unsigned Claimed = Saved << 4;
++constexpr unsigned MinutesLeft(unsigned deadline, unsigned now)
++{
++    return deadline > now ? 1 + (deadline - now - 1) / 60 : 0;
++}
++constexpr unsigned Bonus(unsigned encounter)
++{
++    return encounter < 2 ? 600 : encounter == 2 ? 300 : 0;
++}
++constexpr unsigned ClaimTier(unsigned flags, unsigned index)
++{
++    if (index >= 4 || !(flags & (1u << index)) || (flags & (16u << index)))
++        return 0;
++    unsigned tier = 1;
++    for (unsigned bits = flags & Claimed; bits; bits &= bits - 1)
++        ++tier;
++    return tier;
++}
++}
+diff --git a/src/ZA25Run.inc b/src/ZA25Run.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Run.inc
+@@ -0,0 +1,44 @@
++// Included in the generated instance_zulaman_InstanceMapScript only.
++uint32 zaShownMinutes = 0;
++uint32 zaSpawned = 0;
++
++void UpdateRescueClock(bool force = false)
++{
++    uint32 left = ZA25::MinutesLeft(GetPersistentData(DATA_TIMED_RUN), uint32(GameTime::GetGameTime().count()));
++    if (force || left != zaShownMinutes)
++    {
++        DoUpdateWorldState(WORLD_STATE_ZUL_AMAN_SHOW_TIMER, left != 0);
++        DoUpdateWorldState(WORLD_STATE_ZUL_AMAN_TIME_TO_SACRIFICE, left);
++        zaShownMinutes = left;
++    }
++}
++
++void ResumeRescue()
++{
++    uint32 flags = GetPersistentData(DATA_CHEST_COUNT);
++    for (uint32 i = 0; i < 4; ++i)
++        if (ZA25::ClaimTier(flags, i) && !(zaSpawned & (1u << i)))
++            if (instance->SummonCreature(HostageInfo[i].npc, HostageInfo[i].pos))
++                zaSpawned |= 1u << i;
++    UpdateRescueClock(true);
++    if (zaShownMinutes && !scheduler.IsGroupScheduled(GROUP_TIMED_RUN))
++        scheduler.Schedule(1s, GROUP_TIMED_RUN, [this](TaskContext context)
++        {
++            UpdateRescueClock();
++            if (zaShownMinutes)
++                context.Repeat();
++        });
++}
++
++void Rescue(uint32 encounter)
++{
++    uint32 deadline = GetPersistentData(DATA_TIMED_RUN);
++    uint32 flags = GetPersistentData(DATA_CHEST_COUNT);
++    if (encounter > DATA_HALAZZI || (flags & (1u << encounter)) || !ZA25::cfg.timed ||
++        !ZA25::MinutesLeft(deadline, uint32(GameTime::GetGameTime().count())))
++        return;
++    flags |= 1u << encounter;
++    StorePersistentData(DATA_CHEST_COUNT, flags);
++    StorePersistentData(DATA_TIMED_RUN, (flags & ZA25::Saved) == ZA25::Saved ? 1u : deadline + ZA25::Bonus(encounter));
++    ResumeRescue();
++}
+diff --git a/src/ZA25Storm.h b/src/ZA25Storm.h
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25Storm.h
+@@ -0,0 +1,49 @@
++#pragma once
++
++#include <cmath>
++#include <cstdint>
++
++namespace ZA25::Storm
++{
++constexpr float EyeRadius = 10.0f;
++constexpr std::uint32_t DamageSpell = 43657;
++constexpr std::uint32_t Arcs[] = {43653, 43654, 43655, 43656, 43659};
++
++// 44007 grants immunity to 43657. A separate boss cast keeps that protection intact.
++constexpr std::uint32_t EyeSpell = 43137;
++constexpr std::int32_t EyeBase = 1050; // Scaled once by the normal Akil'zon spell hook.
++constexpr bool EyePulse(unsigned tick) { return tick == 3 || tick == 6; }
++
++inline std::int32_t Damage(std::int32_t base, unsigned tick, float rate)
++{
++    // Double the first outside hit and add one step to the ramp. Keep eight ticks.
++    return tick ? static_cast<std::int32_t>(std::lround(base * (tick + 1) * 2.5f * rate)) : 0;
++}
++
++// Sample the platform around the original feet. Never use a movement ray from the airborne player.
++template<class Height, class Emit>
++unsigned EmitArcs(float x, float y, float z, unsigned tick, Height height, Emit emit)
++{
++    unsigned count = 0;
++    for (unsigned i = 0; i < 5; ++i)
++    {
++        float angle = 1.25663706f * i + 0.47f * tick;
++        float radius = 15.f + 2.f * ((i + tick) % 5);
++        for (unsigned attempt = 0; attempt < 5; ++attempt)
++        {
++            float dx = radius * std::cos(angle), dy = radius * std::sin(angle);
++            float floor = height(x + dx, y + dy);
++            if (std::isfinite(floor) && std::abs(floor - z) <= 4.f)
++            {
++                emit(Arcs[i], x + dx, y + dy, floor + 0.35f);
++                ++count;
++                break;
++            }
++            // At the edge, turn back onto the platform instead of striking the level below.
++            radius = 12.f;
++            angle += 1.57079633f;
++        }
++    }
++    return count;
++}
++}
+diff --git a/src/ZA25StormAura.inc b/src/ZA25StormAura.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA25StormAura.inc
+@@ -0,0 +1,134 @@
++// Included in spell_electrial_storm, already bound to 43648. The classic aura keeps its default tick.
++Position ground;
++bool storm25 = false;
++bool restoreGravity = false;
++unsigned pulses = 0, arcs = 0, castFailures = 0, eyeCasts = 0, eyeFailures = 0;
++float firstHeight = 0.f, lastHeight = 0.f;
++unsigned liftRetries = 0, liftFailures = 0;
++bool liftStarted = false;
++
++void Lift(Player* player)
++{
++    // Stop the previous movement before starting a new spline. Reuse the original
++    // anchor even if a root or a movement update interrupted a partial ascent.
++    player->StopMoving();
++    if (!player->IsGravityDisabled())
++        player->SetDisableGravity(true);
++    Movement::MoveSplineInit rise(player);
++    rise.MoveTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ() + 10.f, false);
++    rise.SetFly();
++    rise.SetVelocity(15.0f);
++    if (rise.Launch() <= 0)
++    {
++        ++liftFailures;
++        if (restoreGravity)
++            player->SetDisableGravity(false);
++    }
++}
++
++bool Validate(SpellInfo const*) override
++{
++    return ValidateSpellInfo(ZA25::Storm::Arcs) && ValidateSpellInfo({ ZA25::Storm::DamageSpell, ZA25::Storm::EyeSpell });
++}
++
++void OnApply(AuraEffect const*, AuraEffectHandleModes)
++{
++    Player* player = GetTarget()->ToPlayer();
++    Unit* boss = GetCaster();
++    if (!player || !boss || boss->GetEntry() != 23574 || !ZA25::Active(player))
++        return;
++    storm25 = true;
++    ground = player->GetPosition();
++    if (player->IsBeingTeleported() || player->GetVehicle() || player->GetTransport())
++        return;
++    restoreGravity = !player->IsGravityDisabled();
++    liftStarted = true;
++    Lift(player);
++}
++
++void OnPulse(AuraEffect const* effect)
++{
++    if (!storm25)
++        return;
++    // 43658 would cast 43657 again and send five random movement-ray destinations.
++    PreventDefaultAction();
++    Player* player = GetTarget()->ToPlayer();
++    Unit* boss = GetCaster();
++    if (!player || !boss || !boss->IsAlive() || !player->IsAlive() || !player->IsInWorld() ||
++        !ZA25::Active(player) || !boss->IsInMap(player) || !boss->InSamePhase(player) ||
++        player->IsBeingTeleported() || player->GetVehicle() || player->GetTransport())
++        return;
++
++    lastHeight = player->GetPositionZ() - ground.GetPositionZ();
++    if (!pulses++)
++        firstHeight = lastHeight;
++    if (liftStarted && lastHeight < 9.f && lastHeight >= -1.f && liftRetries < 2 &&
++        effect->GetTickNumber() <= 6 && player->GetExactDist2d(&ground) <= 3.f)
++    {
++        ++liftRetries;
++        Lift(player);
++    }
++    arcs += ZA25::Storm::EmitArcs(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(),
++        effect->GetTickNumber(), [player, this](float x, float y)
++        {
++            return player->GetMap()->GetHeight(player->GetPhaseMask(), x, y, ground.GetPositionZ() + 5.f, true, 12.f);
++        }, [player](uint32 id, float x, float y, float z)
++        {
++            // Visual only. A regular cast replaces the destination with TARGET_DEST_CASTER_RADIUS.
++            Spell arc(player, sSpellMgr->GetSpellInfo(id), TRIGGERED_FULL_MASK);
++            arc.m_targets.SetDst(x, y, z, 0.f, player->GetMapId());
++            arc.SendSpellGo();
++        });
++    // 43657 selects allies of the lifted player. The boss remains the original damage source.
++    if (player->CastSpell(player, ZA25::Storm::DamageSpell, CastSpellExtraArgs(boss->GetGUID())) != SPELL_CAST_OK)
++        ++castFailures;
++
++    // Only twice per storm. The suspended player cannot move or heal. Outside targets
++    // already receive the more dangerous 43657, with exactly the same 2D boundary.
++    if (ZA25::Storm::EyePulse(effect->GetTickNumber()))
++        for (auto const& ref : player->GetMap()->GetPlayers())
++        {
++            Player* ally = ref.GetSource();
++            if (!ally || ally == player || !ally->IsAlive() || !ally->IsInWorld() || ally->IsGameMaster() ||
++                ally->IsBeingTeleported() || !boss->IsInMap(ally) || !boss->InSamePhase(ally) ||
++                player->GetExactDist2d(ally) > ZA25::Storm::EyeRadius || !boss->IsValidAttackTarget(ally))
++                continue;
++            CastSpellExtraArgs args(TRIGGERED_FULL_MASK);
++            args.AddSpellBP0(ZA25::Storm::EyeBase);
++            if (boss->CastSpell(ally, ZA25::Storm::EyeSpell, args) == SPELL_CAST_OK)
++                ++eyeCasts;
++            else
++                ++eyeFailures;
++        }
++}
++
++void OnRemove(AuraEffect const*, AuraEffectHandleModes)
++{
++    Unit* target = GetTarget();
++    if (storm25)
++    {
++        Player* player = target->ToPlayer();
++        bool const canLand = liftStarted && player && player->IsAlive() && player->IsInWorld() && ZA25::Active(player) &&
++            !player->IsBeingTeleported() && !player->GetVehicle() && !player->GetTransport() && player->GetExactDist2d(&ground) <= 3.0f;
++        if (canLand)
++            player->StopMoving();
++        if (restoreGravity)
++            target->SetDisableGravity(false);
++        if (canLand && player->GetPositionZ() > ground.GetPositionZ() + 0.1f)
++        {
++            player->SetFallInformation(0, ground.GetPositionZ());
++            Movement::MoveSplineInit land(player);
++            land.MoveTo(ground.GetPositionX(), ground.GetPositionY(), ground.GetPositionZ(), false);
++            land.SetVelocity(18.0f);
++            land.Launch();
++        }
++        target->RemoveDynObject(SPELL_ELECTRICAL_STORM_AREA);
++        LOG_INFO("server.za25", "ZA25 storm: instance={} lift={:.1f} pulses={} arcs={} rejected={} removal={} eyeCasts={} eyeFailed={} lastLift={:.1f} retries={} liftFailed={}",
++            target->GetInstanceId(), firstHeight, pulses, arcs, castFailures, uint32(GetTargetApplication()->GetRemoveMode()),
++            eyeCasts, eyeFailures, lastHeight, liftRetries, liftFailures);
++    }
++    Unit* caster = GetCaster();
++    if (caster && caster->IsCreature() && caster->IsAlive() &&
++        (storm25 || GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE))
++        caster->ToCreature()->AI()->DoAction(ACTION_STORM_EXPIRE);
++}
+diff --git a/src/ZulAmanReborn.cpp b/src/ZulAmanReborn.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/ZulAmanReborn.cpp
+@@ -0,0 +1,326 @@
++#include "ZA25.h"
++#include "AllCreatureScript.h"
++#include "Config.h"
++#include "Creature.h"
++#include "ZA10Pressure.h"
++#include "DBCStores.h"
++#include "DatabaseScript.h"
++#include "Log.h"
++#include "Player.h"
++#include "PlayerScript.h"
++#include "SpellInfo.h"
++#include "UnitScript.h"
++#include "WorldScript.h"
++#include <algorithm>
++#include <cmath>
++
++namespace ZA25
++{
++namespace
++{
++class Configuration final : public WorldScript
++{
++public:
++    Configuration() : WorldScript("za25_config", { WORLDHOOK_ON_AFTER_CONFIG_LOAD }) { }
++
++    void OnAfterConfigLoad(bool reload) override
++    {
++        if (reload)
++            return; // An instance must never change rules in the middle of an attempt.
++        auto read = [](char const* key, auto fallback)
++        {
++            return sConfigMgr->GetOption<decltype(fallback)>(std::string("ZulAmanReborn.") + key, fallback);
++        };
++        auto rate = [&](char const* key, float fallback)
++        {
++            float value = read(key, fallback);
++            return std::isfinite(value) ? std::clamp(value, 0.1f, 5.f) : fallback;
++        };
++        auto hp = [&](char const* key, uint32 value) { return std::clamp(read(key, value), 100000u, 100000000u); };
++        cfg.enabled = read("Enable", true);
++        cfg.timed = read("TimedRun.Enable", true);
++        cfg.bear = read("WarBear.Enable", true);
++        cfg.minutes = std::clamp(read("TimedRun.InitialMinutes", 25u), 1u, 180u);
++        cfg.staticTargets = std::clamp(read("Akilzon.StaticTargets", cfg.staticTargets), 1u, 5u);
++        cfg.surge = std::clamp(read("Nalorakk.SurgeDamage", cfg.surge), 1u, 100000u);
++        cfg.bleed = std::clamp(read("Nalorakk.BleedDamage", 5500u), 1u, 100000u);
++        cfg.bomb = std::clamp(read("Janalai.FireBombDamage", 30000u), 1u, 100000u);
++        cfg.nalorakk = hp("Nalorakk.Health", cfg.nalorakk);
++        cfg.akilzon = hp("Akilzon.Health", cfg.akilzon);
++        cfg.janalai = hp("Janalai.Health", cfg.janalai);
++        cfg.halazzi = hp("Halazzi.EffectiveHealth", cfg.halazzi);
++        cfg.hexlord = hp("HexLord.Health", cfg.hexlord);
++        cfg.zuljin = hp("Zuljin.Health", cfg.zuljin);
++        cfg.bossHP = rate("BossHealthRate", cfg.bossHP);
++        cfg.bossMelee = rate("BossDamageRate", cfg.bossMelee);
++        cfg.bossSpells = rate("BossSpellDamageRate", cfg.bossSpells);
++        cfg.trashHP = rate("TrashHealthRate", cfg.trashHP);
++        cfg.trashMelee = rate("TrashDamageRate", cfg.trashMelee);
++        cfg.trashSpells = rate("TrashSpellDamageRate", cfg.trashSpells);
++        LOG_INFO("server.loading", "ZA25: enabled={}, timed={}, initial minutes={}", cfg.enabled, cfg.timed, cfg.minutes);
++        LOG_INFO("server.loading", "ZA25 tuning: boss hp/melee/spells={}/{}/{}, trash={}/{}/{}, static targets={}",
++            cfg.bossHP, cfg.bossMelee, cfg.bossSpells, cfg.trashHP, cfg.trashMelee, cfg.trashSpells, cfg.staticTargets);
++    }
++};
++
++// InitEntry retains the base AI but reads movement from the difficulty template.
++class Flight final : public DatabaseScript
++{
++public:
++    Flight() : DatabaseScript("za25_eagle_flight", { DATABASEHOOK_ON_AFTER_DATABASE_LOAD_CREATURETEMPLATES }) { }
++    void OnAfterDatabaseLoadCreatureTemplates(std::vector<CreatureTemplate*> entries) override
++    {
++        if (cfg.enabled && entries.size() > 924858 && entries[24858] && entries[924858] &&
++            entries[24858]->DifficultyEntry[1] == 924858)
++        {
++            entries[924858]->Movement.Flight = CreatureFlightMovementType::DisableGravity;
++            LOG_INFO("server.loading", "ZA25: enabled airborne movement for eagle 924858");
++        }
++    }
++};
++
++class Access final : public PlayerScript
++{
++public:
++    Access() : PlayerScript("za25_access", { PLAYERHOOK_CAN_ENTER_MAP, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_BEFORE_TELEPORT }) { }
++    void OnPlayerBeforeLogout(Player* player) override
++    {
++        if (Active(player))
++            player->RemoveAurasDueToSpell(43648);
++    }
++    bool OnPlayerBeforeTeleport(Player* player, uint32, float, float, float, float, uint32, Unit*) override
++    {
++        if (Active(player))
++            player->RemoveAurasDueToSpell(43648);
++        return true;
++    }
++    bool OnPlayerCanEnterMap(Player* player, MapEntry const* entry, InstanceTemplate const*, MapDifficulty const* diff, bool) override
++    {
++        if (entry->MapID != 568)
++            return true;
++        Difficulty requested = player->GetDifficulty(true);
++        if (requested == RAID_DIFFICULTY_10MAN_NORMAL)
++            return diff && diff == GetMapDifficultyData(568, requested);
++        // Do not downscale leftover 25-player settings to the classic raid.
++        return cfg.enabled && requested == RAID_DIFFICULTY_10MAN_HEROIC && player->GetLevel() >= 80 &&
++            diff && diff == GetMapDifficultyData(568, requested) && diff->maxPlayers == 10;
++    }
++};
++
++bool IsBoss(uint32 id)
++{
++    return id == 23574 || id == 23576 || id == 23577 || id == 23578 || id == 24144 || id == 24239 || id == 23863;
++}
++
++bool IsProfile(Unit* unit)
++{
++    if (!Active(unit) || !unit->IsCreature() || unit->IsCharmedOwnedByPlayerOrPlayer())
++        return false;
++    CreatureTemplate const* t = unit->ToCreature()->GetCreatureTemplate();
++    return t && t->Entry >= 923000 && t->Entry <= 925000;
++}
++
++class Attributes final : public AllCreatureScript
++{
++public:
++    Attributes() : AllCreatureScript("za25_attributes") { }
++    void OnCreatureSelectLevel(CreatureTemplate const*, Creature* mob) override
++    {
++        if (!IsProfile(mob))
++            return;
++        // Three splits consume 80% of either equal pool, never both pools by design.
++        double hp = mob->GetMaxHealth();
++        switch (mob->GetEntry())
++        {
++            case 23574: hp = cfg.akilzon; break;
++            case 23576: hp = cfg.nalorakk; break;
++            case 23578: hp = cfg.janalai; break;
++            case 23577: hp = cfg.halazzi * (18.8 / 26.0); break;
++            case 24143: case 24144: hp = cfg.halazzi * (3.0 / 26.0); break;
++            case 24239: hp = cfg.hexlord; break;
++            case 23863: hp = cfg.zuljin; break;
++            default: break;
++        }
++        hp *= (IsBoss(mob->GetEntry()) || mob->GetEntry() == 24143) ? cfg.bossHP : cfg.trashHP;
++        uint32 value = uint32(std::clamp(std::round(hp), 1.0, 500000000.0));
++        mob->SetCreateHealth(value);
++        mob->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(value));
++        mob->SetMaxHealth(value);
++        mob->SetFullHealth();
++        mob->ResetPlayerDamageReq();
++    }
++};
++
++uint32 Scale(uint32 amount, double factor)
++{
++    return uint32(std::min(1000000000.0, std::round(amount * factor)));
++}
++
++bool TrashWeaponSpell(uint32 id)
++{
++    switch (id)
++    {
++        case 43273: case 15496: case 42495: case 43529:
++        case 43592: case 43673: case 31566: case 42332: return true;
++        default: return false;
++    }
++}
++
++// Preserve mitigation, native split damage, debuffs and enrage by scaling the original roll once.
++double SpellFactor(uint32 npc, uint32 id, bool periodic)
++{
++    // Custom base points for the scheduled raid pulses already use level 80 values.
++    if ((id == 16243 && (npc == 23576 || npc == 23577 || npc == 24144 || npc == 24239)) ||
++        (id == 65722 && (npc == 23574 || npc == 23576 || npc == 23578 || npc == 23577 ||
++                         npc == 24144 || npc == 24239 || npc == 23863)))
++        return 1.0;
++    switch (npc)
++    {
++        case 23576:
++            if (id == 42384) return 3.6;
++            if (id == 42389) return 0.65; // 60% of upgraded weapon, Nature in SpellInfoCorrections.
++            // Configured level-80 midpoint at the reference 1.30 rate. Keep the original roll.
++            if (id == 42402) return cfg.surge / (4000.0 * 1.30);
++            if (id == 42395) return cfg.bleed / 1735.0;
++            // The core flags the entire bleed spell (including its initial hit) to ignore armor.
++            if (id == 42397) return periodic ? 1.25 : 1.35;
++            return 3.5;
++        case 23574:
++            if (id == 59517) return 1.0; // Level 80 Chain Lightning already hits up to ten players.
++            if (id == 44008) return 2.55; // 12-yard overlap and +25% nature vulnerability.
++            return 3.8;
++        case 23578: case 23920:
++            if (id == 42630) return cfg.bomb / (7000.0 * 1.30);
++            return id == 43140 ? 4.0 : 3.2;
++        case 23577: case 24144: return id == 43267 ? 3.08 : 3.1;
++        case 24239:
++            if (id == 43382) return 2.8; // Spirit Bolts ticks every 500 ms.
++            if (id == 43441 || id == 43442 || id == 15578 || id == 57599) return 1.0; // 43442 triggers weapon strike 15578
++            return 2.5;
++        case 23863:
++            if (id == 43150) return 2.0;
++            if (id == 43153 || id == 43093) return periodic ? 1.8 : 2.8;
++            if (id == 43456) return 1.0;
++            if (id == 15576) return 1.4; // 17207 triggers a full level-83 weapon swing + 50.
++            return 3.1;
++        default:
++            // These attacks already scale with the upgraded weapon. Keep a smaller
++            // multiplier for melee specials instead of the flat-spell conversion.
++            return TrashWeaponSpell(id) ? 1.4 : 2.8;
++    }
++}
++
++// Explicit route list. Boss adds, hostages, hazards and the eight Hex Lord
++// companions also use difficulty templates and must retain their existing rates.
++bool RouteMob(uint32 entry)
++{
++    switch (entry)
++    {
++        case 23542: case 23580: case 23581: case 23582: case 23584: case 23586:
++        case 23596: case 23597: case 23774: case 23834: case 23889: case 24043:
++        case 24047: case 24059: case 24064: case 24065: case 24138: case 24159:
++        case 24175: case 24179: case 24180: case 24217: case 24225: case 24374:
++        case 24530: case 24549: return true;
++        default: return false;
++    }
++}
++
++// Multipliers relative to the existing configured baseline. No per-hit cap,
++// Warbringer exception or health-dependent reduction on the heroic route.
++uint32 RouteDamage(uint32 entry, uint32 spell, uint32 scaled)
++{
++    if (!RouteMob(entry))
++        return scaled;
++    return Scale(scaled, !spell ? 3.8 : TrashWeaponSpell(spell) ? 2.1 : 2.6);
++}
++
++double EncounterRate(uint32 npc, uint32 spell)
++{
++    if (npc == 23863 || (npc == 24136 && (spell == 43121 || spell == 43137)) || (npc == 24187 && spell == 43217))
++        return 1.10;
++    if (npc == 23577 || npc == 24144)
++        return !spell ? 1.15 : (spell == 16243 || spell == 65722) ? 1.10 : 1.0;
++    if (npc == 24143 && !spell)
++        return 1.25;
++    return 1.0;
++}
++
++class Combat final : public UnitScript
++{
++public:
++    Combat() : UnitScript("za25_combat", true, { UNITHOOK_MODIFY_MELEE_DAMAGE, UNITHOOK_MODIFY_SPELL_DAMAGE_TAKEN,
++        UNITHOOK_MODIFY_PERIODIC_DAMAGE_AURAS_TICK, UNITHOOK_MODIFY_HEAL_RECEIVED }) { }
++
++    void ModifyMeleeDamage(Unit* target, Unit* source, uint32& amount) override
++    {
++        if (IsProfile(source))
++        {
++            bool const boss = IsBoss(source->GetEntry());
++            Player* player = boss && target ? target->ToPlayer() : nullptr;
++            double const rate = (boss ? cfg.bossMelee : cfg.trashMelee) * EncounterRate(source->GetEntry(), 0);
++            amount = Scale(amount, player && Tank(player) ? rate * 1.5 : rate);
++        }
++        // 24217 is the Warbringer's dismounted bear and has no 10H template.
++        else if (!Active(source) || source->GetEntry() != 24217 || !source->IsCreature() ||
++                 source->IsCharmedOwnedByPlayerOrPlayer())
++            return;
++        if (target && target->IsCharmedOwnedByPlayerOrPlayer() && source->FindMap() == target->FindMap())
++            amount = RouteDamage(source->GetEntry(), 0, amount);
++    }
++
++    static uint32 Damage(Unit* target, Unit* source, SpellInfo const* spell, uint32 amount, bool periodic)
++    {
++        if (!Active(source) || !spell || !target || !target->IsCharmedOwnedByPlayerOrPlayer() ||
++            source->FindMap() != target->FindMap() || !source->IsCreature() || source->IsCharmedOwnedByPlayerOrPlayer())
++            return amount;
++        uint32 id = spell->Id, npc = source->GetEntry();
++        bool hazard = (npc == 23920 && (id == 42630 || id == 43114)) || (npc == 24187 && id == 43217) || (npc == 24136 && id == 43121);
++        bool const vortexZap = npc == 24136 && id == 43137;
++        if ((!hazard && !vortexZap && !IsProfile(source)) || id == 43657 || spell->HasAura(SPELL_AURA_PERIODIC_DAMAGE_PERCENT))
++            return amount;
++        // Only the traveling maintenance bolt uses this ID. 43137 also carries
++        // storm-eye hits and must not acquire a low-health immunity.
++        if (id == 16243 && !periodic && HealingPulse(npc).spell == id)
++            if (Player* player = target->ToPlayer())
++                if (!Tank(player) && (PulseProtected(source->ToCreature(), player) ||
++                    (npc == 23577 && source->HasAura(43139))))
++                    return 0;
++        float rate = (hazard || IsBoss(npc)) ? cfg.bossSpells : cfg.trashSpells;
++        // The vortex has no heroic profile. Its Zap previously used the raw roll.
++        if (vortexZap)
++            return Scale(amount, EncounterRate(npc, id));
++        return RouteDamage(npc, id, Scale(amount, rate * SpellFactor(npc, id, periodic) * EncounterRate(npc, id)));
++    }
++
++    void ModifySpellDamageTaken(Unit* target, Unit* source, int32& amount, SpellInfo const* spell) override
++    {
++        if (amount > 0)
++            amount = int32(Damage(target, source, spell, uint32(amount), false));
++    }
++
++    void ModifyPeriodicDamageAurasTick(Unit* target, Unit* source, uint32& amount, SpellInfo const* spell) override
++    {
++        amount = Damage(target, source, spell, amount, true);
++    }
++
++    void ModifyHealReceived(Unit* a, Unit* b, uint32& heal, SpellInfo const* spell) override
++    {
++        // Direct heals pass caster first, HoTs pass target first on this core.
++        if (IsProfile(a) && IsProfile(b) && spell && !spell->HasEffect(SPELL_EFFECT_HEAL_PCT) && spell->Id != 44054)
++            heal = Scale(heal, 2.25);
++    }
++};
++}
++}
++
++void RegisterZA25Entrance();
++
++void Addmod_zulaman_rebornScripts()
++{
++    RegisterZA25Entrance();
++    new ZA25::Configuration();
++    new ZA25::Flight();
++    new ZA25::Access();
++    new ZA25::Attributes();
++    new ZA25::Combat();
++}
+diff --git a/tools/client_dbc.py b/tools/client_dbc.py
+new file mode 100644
+--- /dev/null
++++ b/tools/client_dbc.py
+@@ -0,0 +1,81 @@
++"""Build 10H client tables from the original zhCN 12340 WDBC tables, or fix an appended patch.
++
++Usage: python -I client_dbc.py <input-dbc-directory> <new-output-directory>
++Only these two resource files are emitted. The module build never modifies the client.
++"""
++from pathlib import Path
++import struct
++import sys
++
++HEADER = struct.Struct('<4s4I')
++ROW = struct.Struct('<23I')
++MD = 'MapDifficulty.dbc'
++DE = 'DungeonEncounter.dbc'
++
++
++def require(condition, message):
++    if not condition:
++        raise ValueError(message)
++
++
++def parse(data):
++    magic, count, fields, size, strings = HEADER.unpack_from(data)
++    require((magic, fields, size) == (b'WDBC', 23, ROW.size), 'Unsupported WDBC layout')
++    end = HEADER.size + count * size
++    require(end + strings == len(data) and strings > 0, 'Invalid WDBC size')
++    return list(ROW.iter_unpack(data[HEADER.size:end])), data[end:]
++
++
++def lookup(rows, map_id, difficulty):
++    # 12340 stops when it leaves the first matching map block.
++    in_block = False
++    for row in rows:
++        if row[1] != map_id:
++            if in_block:
++                break
++            continue
++        in_block = True
++        if row[2] == difficulty:
++            return row
++    return None
++
++
++def build(name, data):
++    require(name in (MD, DE), 'Unexpected DBC')
++    rows, pool = parse(data)
++    require(len({r[0] for r in rows}) == len(rows), 'Duplicate record ID')
++    original = [r for r in rows if r[1:3] not in ((568, 1), (568, 2))]
++    classic = [r for r in original if r[1] == 568]
++    require(all(r[2] == 0 for r in classic), 'Unexpected ZA mode')
++    require(all(a[1] <= b[1] for a, b in zip(original, original[1:])), 'Unexpected map order')
++    if name == MD:
++        require(len(classic) == 1 and classic[0][20:22] == (259200, 10), 'Unexpected classic difficulty')
++        ref = lookup(original, 631, 1)
++        require(ref and ref[20:22] == (604800, 25) and pool[ref[22]:].startswith(b'RAID_DIFFICULTY_25PLAYER\0'), 'Missing raid label')
++        legacy = [(9568, 568, 1, *classic[0][3:20], *ref[20:])]
++        hero = lookup(original, 631, 2)
++        require(hero and hero[20:22] == (604800, 10) and pool[hero[22]:].startswith(b'RAID_DIFFICULTY_10PLAYER\0'), 'Missing 10H reference')
++        extra = [(9568, 568, 2, *classic[0][3:20], *hero[20:])]
++    else:
++        require([r[4] for r in classic] == list(range(6)), 'Unexpected ZA encounter order')
++        legacy = [(9560 + r[4], 568, 1, *r[3:]) for r in classic]
++        extra = [(9560 + r[4], 568, 2, *r[3:]) for r in classic]
++    existing = [r for r in rows if r[1:3] in ((568, 1), (568, 2))]
++    require(existing in ([], legacy, extra), 'Unrecognized custom ZA records')
++    require(not {r[0] for r in extra}.intersection(r[0] for r in original), 'Record ID collision')
++    pos = original.index(classic[-1]) + 1
++    fixed = original[:pos] + extra + original[pos:]
++    require(lookup(fixed, 568, 2) == extra[0], 'ZA10 not reachable by client lookup')
++    require(lookup(fixed, 568, 0) == classic[0], 'Classic lookup changed')
++    require(all(a[1] <= b[1] for a, b in zip(fixed, fixed[1:])), 'Split map block')
++    if name == MD:
++        require(all(lookup(fixed, r[1], r[2]) == r for r in fixed), 'Unreachable map difficulty')
++    return HEADER.pack(b'WDBC', len(fixed), 23, ROW.size, len(pool)) + b''.join(ROW.pack(*r) for r in fixed) + pool
++
++
++if __name__ == '__main__':
++    source, dest = map(Path, sys.argv[1:])
++    files = {k: build(k, (source / k).read_bytes()) for k in (MD, DE)}
++    dest.mkdir(exist_ok=False)
++    for name, data in files.items():
++        (dest / name).write_bytes(data)

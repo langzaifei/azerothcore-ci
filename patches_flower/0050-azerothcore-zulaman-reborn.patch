@@ -1,0 +1,180 @@
+Subject: [ZA10] AzerothCore 内核
+
+SmartScript 扩展英雄事件与骑兵坐骑。Spell 限定 42384、43267 的分摊和命中。
+只有纳洛拉克 42384 在结算时强制双坦，分摊条件见 src/ZA10Tanks.h。
+Apply in the AzerothCore checkout. Requires mod-zulaman-reborn.
+
+diff --git a/src/server/game/AI/SmartScripts/SmartScript.cpp b/src/server/game/AI/SmartScripts/SmartScript.cpp
+--- a/src/server/game/AI/SmartScripts/SmartScript.cpp
++++ b/src/server/game/AI/SmartScripts/SmartScript.cpp
+@@ -16,6 +16,7 @@
+  */
+ 
+ #include "SmartScript.h"
++#include "ZA25.h"
+ #include "Cell.h"
+ #include "CellImpl.h"
+ #include "ChatTextBuilder.h"
+@@ -129,6 +130,19 @@
+     return false;
+ }
+ 
++// The 10H difficulty template lacks the original template's mount addon.
++// Keep SmartAI's existing 30% summon and linked SMART_ACTION_DISMOUNT.
++static void RebornMountWarbringer(Creature* rider)
++{
++    if (!rider || rider->GetEntry() != 23580 || !ZA25::Active(rider) ||
++        rider->GetCreatureTemplate()->Entry != 923580 || !rider->IsAlive() ||
++        rider->IsInCombat() || rider->IsMounted())
++        return;
++    if (CreatureAddon const* addon = sObjectMgr->GetCreatureTemplateAddon(23580))
++        if (addon->mount)
++            rider->Mount(addon->mount);
++}
++
+ void SmartScript::OnReset()
+ {
+     // xinef: check if we allow phase reset
+@@ -150,6 +164,7 @@
+             mEventSortingRequired = true;
+         }
+     }
++    RebornMountWarbringer(me);
+     ProcessEventsFor(SMART_EVENT_RESET);
+     mLastInvoker.Clear();
+     mCounterList.clear();
+@@ -5425,6 +5440,13 @@
+             usingEntryScript = true;
+         }
+ 
++        // Only this spawn's private copy. Never change the global SmartAI cache or GUID scripts.
++        if (usingEntryScript && ZA25::Active(me) && me->GetCreatureTemplate() &&
++            me->GetCreatureTemplate()->Entry == 900000u + me->GetEntry())
++            for (auto& event : e)
++                if ((event.event.event_flags & SMART_EVENT_FLAG_DIFFICULTY_ALL) == SMART_EVENT_FLAG_DIFFICULTY_0)
++                    event.event.event_flags |= SMART_EVENT_FLAG_DIFFICULTY_2;
++
+         FillScript(e, me, nullptr);
+ 
+         if (!usingEntryScript)
+@@ -5491,6 +5513,7 @@
+     for (SmartScriptHolder& event : mEvents)
+         InitTimer(event);//calculate timers for first time use
+ 
++    RebornMountWarbringer(me);
+     ProcessEventsFor(SMART_EVENT_AI_INIT);
+     InstallEvents();
+     ProcessEventsFor(SMART_EVENT_JUST_CREATED);
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -16,6 +16,8 @@
+  */
+ 
+ #include "Spell.h"
++#include "ZA25.h"
++#include "ZA10Tanks.h"
+ #include "ArenaSpectator.h"
+ #include "BattlefieldMgr.h"
+ #include "Battleground.h"
+@@ -963,6 +965,31 @@
+         }
+     }
+ 
++    // Avoidance cannot cancel the two-tank check. Resolve failure at impact,
++    // after the cast succeeds, never during target selection.
++    if (((m_spellInfo->Id == 42384 && m_caster->GetEntry() == 23576) ||
++         (m_spellInfo->Id == 43267 && m_caster->GetEntry() == 23577)) &&
++        m_caster->IsCreature() && ZA25::Active(m_caster->ToUnit()))
++    {
++        unsigned players = 0, converted = 0;
++        for (auto const& hit : m_UniqueTargetInfo)
++            if ((hit.effectMask & 1u) && hit.targetGUID.IsPlayer())
++                ++players;
++        if ((players == 2 || (players == 1 && m_spellInfo->Id == 42384)) && m_UniqueTargetInfo.size() == players)
++            for (auto& hit : m_UniqueTargetInfo)
++                if (hit.missCondition == SPELL_MISS_MISS || hit.missCondition == SPELL_MISS_DODGE ||
++                    hit.missCondition == SPELL_MISS_PARRY)
++                {
++                    hit.missCondition = SPELL_MISS_NONE;
++                    ++converted;
++                }
++        if (m_spellInfo->Id == 42384)
++            LOG_INFO("server.za25", "ZA10 swipe: instance={} selected={} converted={}",
++                m_caster->GetInstanceId(), players, converted);
++        else
++            LOG_INFO("server.za25", "ZA10 saber: instance={} selected={} converted={}",
++                m_caster->GetInstanceId(), players, converted);
++    }
+     if (uint64 dstDelay = CalculateDelayMomentForDst())
+         m_delayMoment = dstDelay;
+ }
+@@ -2277,6 +2304,24 @@
+     SearchAreaTargets(tempTargets, searchRadius, chainSource, m_caster, objectType, selectType, condList, Acore::WorldObjectSpellAreaTargetSearchReason::Chain);
+     tempTargets.remove(target);
+ 
++    // Keep the native chain, split and mitigation. Narrow the list of possible
++    // second targets for the two ZA10 cleaves.
++    if (((m_spellInfo->Id == 42384 && m_caster->GetEntry() == 23576) ||
++         (m_spellInfo->Id == 43267 && m_caster->GetEntry() == 23577)) && m_caster->IsCreature())
++    {
++        Unit* boss = m_caster->ToUnit();
++        if (ZA25::Active(boss))
++        {
++            Player* primary = target->ToPlayer();
++            tempTargets.remove_if([this, boss, primary](WorldObject* candidate)
++            {
++                return !ZA25::CanShare(boss, primary, candidate->ToPlayer(), m_spellInfo);
++            });
++            LOG_INFO("server.za25", "ZA10 split: instance={} spell={} eligible={}",
++                boss->GetInstanceId(), m_spellInfo->Id, tempTargets.size());
++        }
++    }
++
+     // remove targets which are always invalid for chain spells
+     // for some spells allow only chain targets in front of caster (swipe for example)
+     if (!isBouncingFar)
+@@ -4352,6 +4397,43 @@
+         m_spellAura->SetDuration(m_channeledDuration);
+     }
+
++    // 42384 is instant. Check the actual damage targets before either player
++    // takes damage, so the order of the native split cannot affect the result.
++    if (m_spellInfo->Id == 42384 && unitCaster && unitCaster->IsCreature() &&
++        unitCaster->GetEntry() == 23576 && ZA25::Active(unitCaster))
++    {
++        Unit* victim = m_targets.GetUnitTarget();
++        Player* primary = victim ? victim->ToPlayer() : nullptr;
++        Player* partner = nullptr;
++        bool mainSelected = false;
++        for (auto const& hit : m_UniqueTargetInfo)
++        {
++            if (!(hit.effectMask & 1u) || !hit.targetGUID.IsPlayer() ||
++                hit.missCondition == SPELL_MISS_IMMUNE || hit.missCondition == SPELL_MISS_IMMUNE2 ||
++                hit.missCondition == SPELL_MISS_EVADE || hit.missCondition == SPELL_MISS_REFLECT)
++                continue;
++            if (hit.targetGUID == m_targets.GetUnitTargetGUID())
++                mainSelected = true;
++            else if (Unit* other = ObjectAccessor::GetUnit(*m_caster, hit.targetGUID))
++                partner = other->ToPlayer();
++        }
++        bool const shared = mainSelected && m_UniqueTargetInfo.size() == 2 && primary &&
++            ZA25::Tank(primary) && ZA25::CanShare(unitCaster, primary, partner, m_spellInfo);
++        LOG_INFO("server.za25", "ZA10 swipe check: instance={} shared={} primaryTank={} partner={}",
++            unitCaster->GetInstanceId(), shared, primary && ZA25::Tank(primary), partner != nullptr);
++        if (!shared && victim && victim->IsAlive() && victim->IsInWorld() && unitCaster->IsInMap(victim) &&
++            victim->IsCharmedOwnedByPlayerOrPlayer() && !victim->HasAura(27827) &&
++            (!primary || (!primary->IsGameMaster() && !primary->IsBeingTeleported() && !primary->GetCommandStatus(CHEAT_GOD))))
++        {
++            for (auto& hit : m_UniqueTargetInfo)
++                hit.processed = true;
++            WorldPacket data(SMSG_SPELLINSTAKILLLOG, 8 + 8 + 4);
++            data << unitCaster->GetGUID() << victim->GetGUID() << uint32(m_spellInfo->Id);
++            unitCaster->SendMessageToSet(&data, true);
++            Unit::Kill(unitCaster, victim, true, BASE_ATTACK, m_spellInfo, this);
++        }
++    }
++
+     for (std::list<TargetInfo>::iterator ihit = m_UniqueTargetInfo.begin(); ihit != m_UniqueTargetInfo.end(); ++ihit)
+         DoAllEffectOnTarget(&(*ihit));
+
