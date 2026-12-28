@@ -20,8 +20,8 @@ while read -r repo branch sha; do
       patches+=(ci/patches/module/*.patch)
     fi
     # Numbered Playerbots diffs are relative to the module checkout, in C locale order.
-    test -s ci/patches_flower/module/0052-playerbots-zulaman-reborn.patch
-    patches+=(ci/patches_flower/module/[0-9][0-9][0-9][0-9]-playerbots-*.patch)
+    test -s ci/patches_flower/0052-playerbots-zulaman-reborn.patch
+    patches+=(ci/patches_flower/[0-9][0-9][0-9][0-9]-playerbots-*.patch)
   fi
   if [[ -f ci/patches_flower/modules/$name.patch ]]; then
     patches+=("ci/patches_flower/modules/$name.patch")
@@ -40,7 +40,7 @@ while read -r repo branch sha; do
 done < modules.lock
 
 # Install only the new module files. No nested patches are applied at configure time.
-patch=patches_flower/module/mod-zulaman-reborn.patch
+patch=patches_flower/modules/mod-zulaman-reborn.patch
 module=src/modules/mod-zulaman-reborn
 mkdir "$module"
 git -C src apply --no-index --directory="${module#src/}" --whitespace=nowarn "$PWD/ci/$patch"

@@ -8,16 +8,23 @@ mode=${2:-all}
 cd "$ci"
 case "$mode" in
   all)
-    patches=(patches/*.patch patches_flower/*.patch)
+    patches=(patches/*.patch)
     ;;
   server-only)
-    patches=(patches_flower/*.patch)
+    patches=()
     ;;
   *)
     echo "Unknown patch set: $mode" >&2
     exit 2
     ;;
 esac
+# Numbered Playerbots patches share this directory, but target the later bot checkout.
+for patch in patches_flower/*.patch; do
+  case ${patch##*/} in
+    [0-9][0-9][0-9][0-9]-playerbots-*.patch) continue ;;
+  esac
+  patches+=("$patch")
+done
 for required in 0049-playbot-server 0050-azerothcore-zulaman-reborn 0051-zulaman-reborn-scripts; do
   test -s "patches_flower/$required.patch"
 done

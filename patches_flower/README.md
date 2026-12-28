@@ -26,7 +26,7 @@ cd dist
 
 ```bash
 sha256sum -c azerothcore-linux-x86_64.tar.gz.sha256
-grep 'patches_flower/module/mod-zulaman-reborn.patch' BUILD-MANIFEST.txt
+grep 'patches_flower/modules/mod-zulaman-reborn.patch' BUILD-MANIFEST.txt
 sudo apt-get install -y mysql-server python3 libmysqlclient21 libssl3t64 libbz2-1.0 libreadline8t64 libncurses6 zlib1g libboost-all-dev
 sudo mkdir /opt/azerothcore && sudo chown "$USER" /opt/azerothcore
 # 确认目录为空并属于运行服务的普通用户后再解包
@@ -70,9 +70,11 @@ python3 /opt/azerothcore/sql/mod-zulaman-reborn/client_dbc.py ./input-dbc ./outp
 | 0049 | `0049-playbot-server.patch` | 核心仓库，原有 Flower 服务端定制 |
 | 0050 | `0050-azerothcore-zulaman-reborn.patch` | 核心仓库，SmartAI 英雄事件、骑兵坐骑、双坦横扫和军刀猛击，共 2 个文件 |
 | 0051 | `0051-zulaman-reborn-scripts.patch` | 核心仓库，祖阿曼六王、实例、路线、救援和灭团重开，共 8 个文件 |
-| 0052 | `module/0052-playerbots-zulaman-reborn.patch` | `modules/mod-playerbots` 仓库，站位、避让、治疗和驱散，共 4 个文件 |
-| 模块安装 | `module/mod-zulaman-reborn.patch` | 新建 `modules/mod-zulaman-reborn/`，只安装模块源文件、配置模板、SQL、客户端表工具和 CMake 文件 |
+| 0052 | `0052-playerbots-zulaman-reborn.patch` | `modules/mod-playerbots` 仓库，站位、避让、治疗和驱散，共 4 个文件 |
+| 模块安装 | `modules/mod-zulaman-reborn.patch` | 新建 `modules/mod-zulaman-reborn/`，只安装模块源文件、配置模板、SQL、客户端表工具和 CMake 文件 |
 
-`apply-playbot.sh` 在核心根目录按文件名排序应用根补丁。`checkout-playbot-modules.sh` 下载各模块并在机器人仓库内按文件名应用 `module/NNNN-playerbots-*.patch`，最后安装独立模块。`modules/` 目录仍用于按远程模块名匹配的原有补丁。核心尚使用坐标接口且 ALE 已使用单参数接口时，额外加载 `compat/mod-ale-summon.patch`。
+`patches_flower/` 根目录按四位数字编号。`apply-playbot.sh` 将核心补丁按文件名应用到核心仓库，跳过 `NNNN-playerbots-*.patch`。`checkout-playbot-modules.sh` 下载机器人模块，先处理已有优化，再把根目录的 `NNNN-playerbots-*.patch` 按编号应用到 `mod-playerbots` 仓库。每份补丁只记录一次哈希。
+
+`patches_flower/modules/` 统一存放以模块名命名的补丁。已有远程模块在各自仓库中打补丁。`mod-zulaman-reborn.patch` 直接创建独立模块，无需额外的远程仓库。核心尚使用坐标接口且 ALE 已使用单参数接口时，额外加载 `compat/mod-ale-summon.patch`。
 
 所有修改都在新的构建副本进行。模块 CMake 仅提供头文件路径和机器人编译选项，不再包含或二次应用补丁。更新时请修改对应编号文件，勿将 `.patch` 文件嵌入模块补丁。重新构建请使用新的工作目录，避免在已打补丁的源码上重复应用。
