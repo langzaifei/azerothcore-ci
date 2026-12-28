@@ -1,0 +1,68 @@
+# Ubuntu 24.04 x86_64 上的 Flower、Playerbots 与祖阿曼再临
+
+选择 **Playbot Linux x86_64**。`all` 和 `server-only` 都包含再临，后者省略 `patches/` 的优化。仓库另两个通用工作流不装 Flower。只有 `main` 成功构建后才发布 Release，测试分支请从 Actions 下载 Artifact。
+
+原门通向 70 级十人普通。80 级团队用门口独立传送门 956880 进入十人英雄，地图 568、难度 2。英雄基础周期 604800 秒，按核心的团队重置日管理。重启保留进度。建议两坦、两至三治疗，装等 264～277。
+
+## 从源码构建
+
+在全新的工作目录以普通用户运行。合入前保留命令中的 `--branch ci/zulaman-reborn`，合入后可直接使用 `main`。磁盘和内存不足时减少并发数。
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git python3 build-essential cmake ninja-build clang-18 ccache \
+  libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev zlib1g-dev
+mkdir flower-build && cd flower-build
+git clone --branch ci/zulaman-reborn https://github.com/langzaifei/azerothcore-ci.git ci
+JOBS=2 bash ci/scripts/ubuntu-playbot.sh all
+cd dist
+```
+
+脚本为本次构建解析核心与六个模块的提交，执行与 Actions 相同的补丁、编译及打包脚本。产物在 `dist/`，安装树在 `stage/opt/azerothcore/`。改用 `server-only` 时另建工作目录。若中断在编译阶段，可在含 `src/` 的工作目录执行 `JOBS=2 bash ci/scripts/build-playbot.sh` 续编。打包时还需设置 `CORE_REPO=mod-playerbots/azerothcore-wotlk GITHUB_REPOSITORY=langzaifei/azerothcore-ci PATCH_SET=all` 后运行 `bash ci/scripts/package-playbot.sh stage/opt/azerothcore`，其中 `PATCH_SET` 须与首次选择一致。
+
+## 安装新服
+
+也可以下载同一次构建的压缩包、校验文件和 `BUILD-MANIFEST.txt`，解开 Actions 外层 ZIP 后从这里开始。以下示例仅用于全新目录。旧服请先停服，备份数据库、配置和程序，在独立目录解包对比，保留原有 `.conf` 和游戏数据。
+
+```bash
+sha256sum -c azerothcore-linux-x86_64.tar.gz.sha256
+grep 'patches_flower/standalone/mod-zulaman-reborn.patch' BUILD-MANIFEST.txt
+sudo apt-get install -y mysql-server python3 libmysqlclient21 libssl3t64 libbz2-1.0 libreadline8t64 libncurses6 zlib1g libboost-all-dev
+sudo mkdir /opt/azerothcore && sudo chown "$USER" /opt/azerothcore
+# 确认目录为空并属于运行服务的普通用户后再解包
+tar -xzf azerothcore-linux-x86_64.tar.gz -C /opt/azerothcore
+cd /opt/azerothcore
+bin/authserver --version && bin/worldserver --version
+umask 077
+for f in etc/*.conf.dist etc/modules/*.conf.dist; do cp -n "$f" "${f%.dist}"; done
+```
+
+1. 准备 MySQL 8.0。通过 `sudo mysql` 建立四个空库 `acore_auth`、`acore_world`、`acore_characters`、`acore_playerbots`，字符集 `utf8mb4`。为本地服务账号设置独立密码，授予这四个库的建表、读写和更新权限。可对每个库分别授予库级 `ALL PRIVILEGES`。再临安装需要建存储过程的权限。不要把数据库密码放进 Git。
+2. 配置 `etc/authserver.conf` 和 `etc/worldserver.conf` 中的 `LoginDatabaseInfo`，以及后者的 `WorldDatabaseInfo`、`CharacterDatabaseInfo`。在 `etc/modules/playerbots.conf` 设置 `PlayerbotsDatabaseInfo`。两端的 `SourceDirectory` 均应指向 `/opt/azerothcore/sql-source`。用自己的 3.3.5a 12340 数据准备 `dbc`、`maps`、`vmaps`、`mmaps` 等目录，设置 `DataDir` 指向其父目录。确认 `etc/modules/zulaman_reborn.conf` 中 `ZulAmanReborn.Enable = 1`。
+3. 在 `/opt/azerothcore/bin` 下分两个终端依次执行 `./authserver`、`./worldserver`，按核心提示初始化基础库并完成更新。确认世界库已装好，控制台执行 `server shutdown 5`，等待 World 退出。若已有更新完成的基础库，可以直接在停服时安装。
+4. **仅首次安装再临**，用有权限的账号执行下列命令。`acore` 是示例账号。不要加 `--force`。已有当前十人英雄记录时跳过导入。
+
+```bash
+cd /opt/azerothcore
+mysql -u acore -p acore_world < sql/mod-zulaman-reborn/install.sql
+mysql -u acore -p acore_world -e 'SELECT ID,MapID,Difficulty,MaxPlayers,RaidDuration FROM mapdifficulty_dbc WHERE MapID=568; SELECT kind,COUNT(*) FROM za25_registry GROUP BY kind;'
+cd bin && ./worldserver
+```
+
+预期英雄记录为 `9568 / 568 / 2 / 10 / 604800`，登记中有 36 件装备、45 种 NPC 和一个传送门。检查启动日志 `ZA25: enabled=`。新服在 World 控制台用 `account create` 创建自己的账号。跨机器登录还要配置 `acore_auth.realmlist` 的地址及相应网络访问。测试原门、英雄传送门和在副本内重新登录，重启后核对进度。
+
+## 旧服与客户端
+
+五份 SQL 均放在 `sql/mod-zulaman-reborn/`，不进入自动更新树。旧服先备份并停服，核对具体版本，按需单独执行。旧引路人入口用 `upgrade_entrances.sql`，旧 264/271 装备用 `upgrade_heroic.sql`，旧 25 人难度 1 用 `upgrade_10h.sql`。最后一份会跨库迁移 `acore_characters` 中的存档和重置时间，角色库改过名时先核对脚本。`uninstall.sql` 仅供明确卸载，默认保留装备。不要批量导入这个目录。
+
+客户端须使用匹配的再临补丁，包含十人英雄难度、遭遇和 36 件物品。服务端包不含客户端文件。已有配套 MPQ 时无需重新生成。自行准备时，可从自有客户端提取 `MapDifficulty.dbc` 和 `DungeonEncounter.dbc` 到同一输入目录，用以下命令输出到尚不存在的新目录，再将两表放回客户端补丁的 `DBFilesClient/`。工具保持同地图记录相邻，避免角色在副本内重登崩溃。它只处理这两表，不生成物品表或 MPQ。保留原有配套 `Item.dbc`，勿覆盖其他自定义记录。服务端采用 SQL 注册难度。
+
+```bash
+python3 /opt/azerothcore/sql/mod-zulaman-reborn/client_dbc.py ./input-dbc ./output-dbc
+```
+
+## 补丁维护
+
+- `apply-playbot.sh` 处理核心，保留禁止核心补丁修改 `modules/` 的检查。`checkout-playbot-modules.sh` 拉取锁定的远程模块并应用各自的补丁。当前核心使用地图和坐标参数时，`compat/mod-ale-summon.patch` 兼容 ALE 的召唤调用。
+- `standalone/mod-zulaman-reborn.patch` 在全新的 `src/modules/mod-zulaman-reborn/` 中应用一次。它随 CI 提交固定版本，哈希写入 `BUILD-MANIFEST.txt`。独立目录也避免已有 Windows 构建器重复加载本地模块。
+- CMake 在 `build/za25-generated/` 生成替换源码。`zulaman.patch` 处理六王、路线与副本脚本共 8 个文件，`azerothcore.patch` 处理 SmartAI 和双坦法术选择共 2 个文件，`playerbots.patch` 处理站位、治疗和驱散共 4 个文件。不要把内层补丁再次应用到上游。上游冲突会中断配置，需对照对应文件更新补丁。

@@ -6,6 +6,7 @@ package=azerothcore-linux-x86_64.tar.gz
 for server in authserver worldserver; do
   test -x "$out/bin/$server"
   test -s "$out/etc/$server.conf.dist"
+  "$out/bin/$server" --version
   ldd "$out/bin/$server" > "$out/$server.ldd.txt"
   if grep -F 'not found' "$out/$server.ldd.txt"; then exit 1; fi
   sed -i 's|^SourceDirectory = ""$|SourceDirectory = "/opt/azerothcore/sql-source"|' "$out/etc/$server.conf.dist"
@@ -34,6 +35,22 @@ while read -r repo branch sha; do
     cp "$module/LICENSE" "$out/licenses/$name/"
   fi
 done < modules.lock
+
+# Standalone Flower module. Keep installation, migration and removal SQL out of the updater.
+za=src/modules/mod-zulaman-reborn
+cmp "$za/conf/zulaman_reborn.conf.dist" "$out/etc/modules/zulaman_reborn.conf.dist"
+for marker in 'go_za25_portal' 'at_za25_classic_door' 'ZA25: enabled=' 'ZA10 swipe' 'ZA10 hatchery'; do
+  LC_ALL=C grep -aFq "$marker" "$out/bin/worldserver" || { echo "Missing $marker" >&2; exit 1; }
+done
+if LC_ALL=C grep -aEq 'ZA10 startup reset:|ResetOnStartup|DELETE FROM instance WHERE map=568 AND difficulty=2' "$out/bin/worldserver"; then
+  echo 'Obsolete ZulAman startup reset detected' >&2
+  exit 1
+fi
+manual=sql/mod-zulaman-reborn
+mkdir -p "$out/$manual"
+cp "$za"/sql/{install,upgrade_entrances,upgrade_heroic,upgrade_10h,uninstall}.sql "$out/$manual/"
+cp ci/patches_flower/README.md "$za/tools/client_dbc.py" "$out/$manual/"
+
 test -d "$out/bin/lua_scripts/extensions"
 test -d "$out/sql-source/modules/mod-playerbots/data/sql/playerbots/base"
 mkdir -p "$out/sql-source/modules/mod-playerbots/data/sql/playerbots/archive"
@@ -47,6 +64,7 @@ mkdir -p "$out/sql-source/modules/mod-playerbots/data/sql/playerbots/archive"
   echo "ci=${GITHUB_REPOSITORY:?}@$(git -C ci rev-parse HEAD)"
   echo "patch_set=${PATCH_SET:?}"
   echo 'modules=static'
+  echo 'local_module=mod-zulaman-reborn'
   sed 's/^/module=/' modules.lock
   echo "platform=$(uname -sm)"
   clang++-18 --version
@@ -56,7 +74,9 @@ cp "$out/BUILD-MANIFEST.txt" dist/
 tar -C "$out" -czf "dist/$package" .
 cd dist
 tar -tzf "$package" > "$package.list"
-for file in bin/authserver bin/worldserver etc/authserver.conf.dist etc/worldserver.conf.dist BUILD-MANIFEST.txt; do
+for file in bin/authserver bin/worldserver etc/authserver.conf.dist etc/worldserver.conf.dist BUILD-MANIFEST.txt \
+  etc/modules/zulaman_reborn.conf.dist "$manual"/{install,upgrade_entrances,upgrade_heroic,upgrade_10h,uninstall}.sql \
+  "$manual"/{README.md,client_dbc.py}; do
   grep -Fxq "./$file" "$package.list"
 done
 sha256sum "$package" > "$package.sha256"

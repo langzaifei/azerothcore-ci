@@ -1,5 +1,10 @@
 # azerothcore-ci
 
+**Ubuntu 24.04 x86_64 · Flower + Playerbots + 祖阿曼再临 10H**
+[编译、安装和旧服升级指南](patches_flower/README.md) · [Playbot Linux 构建](../../actions/workflows/playbot-linux.yml)
+
+## Original macOS build
+
 Builds the mod-playerbots server for an arm64 Mac on GitHub Actions, so the
 machine that runs the server does not need the build toolchain or the Homebrew
 libraries installed.
