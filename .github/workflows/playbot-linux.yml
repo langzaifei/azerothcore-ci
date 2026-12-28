@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: playbot-linux-${{ github.ref }}-${{ inputs.patches || 'all' }}
+  group: playbot-linux-${{ github.ref }}-${{ inputs.patches || 'all' }}-${{ github.ref == 'refs/heads/ci/playbot-macos' && github.sha || 'stable' }}
   cancel-in-progress: false
 
 env:
@@ -102,6 +102,9 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           test "$(uname -m)" = arm64
+          if [[ -d /Applications/Xcode_26.3.app ]]; then
+            sudo xcode-select --switch /Applications/Xcode_26.3.app
+          fi
           brew install boost openssl@3 readline mysql@8.4 ccache ninja
           echo "JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
       - name: Cache compiler output
@@ -123,7 +126,13 @@ jobs:
             exit 1
           fi
       - name: Package servers, configuration templates, SQL and build provenance
-        run: bash ci/scripts/package-playbot.sh "stage$PREFIX"
+        run: |
+          if ! bash -ex ci/scripts/package-playbot.sh "stage$PREFIX" >package.log 2>&1; then
+            tail -30 package.log
+            tail -8 package.log | while IFS= read -r line; do printf '::error::%s\n' "${line:0:480}"; done
+            exit 1
+          fi
+          tail -10 package.log
       - name: Upload platform package and checksum
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
