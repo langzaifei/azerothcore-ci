@@ -3,7 +3,7 @@ run-name: Playbot + modules · ${{ github.event_name }} · ${{ inputs.patches ||
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/playbot-macos]
   schedule:
     - cron: '27 19 * * *' # 03:27 Asia/Shanghai
   workflow_dispatch:
@@ -48,7 +48,11 @@ jobs:
   build:
     needs: resolve
     if: needs.resolve.outputs.build == 'true'
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.ref == 'refs/heads/ci/playbot-macos' && '["ubuntu-24.04","macos-26"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -79,17 +83,24 @@ jobs:
         run: |
           printf '%s\n' "$MODULES_LOCK" > modules.lock
           bash ci/scripts/checkout-playbot-modules.sh
-      - name: Install dependencies
+      - name: Install Ubuntu dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends git python3 cmake ninja-build clang-18 ccache \
             libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev zlib1g-dev
+      - name: Install arm64 dependencies
+        if: runner.os == 'macOS'
+        run: |
+          test "$(uname -m)" = arm64
+          brew install boost openssl@3 readline mysql@8.4 ccache ninja
+          echo "JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
       - name: Cache compiler output
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: playbot-noble-clang18-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: playbot-noble-clang18-
+          key: playbot-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: playbot-${{ matrix.runner }}-
       - name: Build and install core with static modules
         shell: bash
         run: |
@@ -102,18 +113,51 @@ jobs:
           fi
       - name: Package servers, configuration templates, SQL and build provenance
         run: bash ci/scripts/package-playbot.sh "stage$PREFIX"
-      - name: Upload Linux package and checksum
+      - name: Upload platform package and checksum
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: azerothcore-linux-x86_64-${{ env.PATCH_SET }}-${{ needs.resolve.outputs.key }}-${{ github.run_attempt }}
+          name: azerothcore-${{ matrix.runner }}-${{ env.PATCH_SET }}-${{ needs.resolve.outputs.key }}-${{ github.run_attempt }}
           path: |
             dist/*.tar.gz
             dist/*.sha256
-            dist/BUILD-MANIFEST.txt
+            dist/*MANIFEST*.txt
           compression-level: 0
           if-no-files-found: error
           retention-days: 30
+
+  test-release:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/ci/playbot-macos' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: azerothcore-*-${{ needs.resolve.outputs.key }}-*
+          merge-multiple: true
+          path: dist
+      - name: Publish both platforms without replacing Latest
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CORE: ${{ needs.resolve.outputs.core }}
+        run: |
+          for arch in linux-x86_64 macos-arm64; do
+            sha256sum -c "azerothcore-$arch.tar.gz.sha256"
+          done
+          for manifest in BUILD-MANIFEST.txt BUILD-MANIFEST-macos.txt; do
+            grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" "$manifest"
+            grep -Fxq "core=$CORE_REPO@$CORE" "$manifest"
+          done
+          diff <(grep -E '^(module=|[0-9a-f]{64} )' BUILD-MANIFEST.txt) <(grep -E '^(module=|[0-9a-f]{64} )' BUILD-MANIFEST-macos.txt)
+          gh release create "test-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Playbot test · macOS arm64 + Ubuntu 24.04 x86_64 · #$GITHUB_RUN_NUMBER" \
+            --notes "Core $CORE · $PATCH_SET · https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            *.tar.gz *.sha256 *.txt
 
   release:
     needs: [resolve, build]
