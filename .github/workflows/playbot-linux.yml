@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: ${{ fromJSON(github.ref == 'refs/heads/ci/playbot-macos' && '["ubuntu-24.04","macos-26"]' || '["ubuntu-24.04"]') }}
+        runner: ${{ fromJSON(github.ref == 'refs/heads/ci/playbot-macos' && '["ubuntu-24.04","macos-15"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     outputs:
@@ -75,6 +75,15 @@ jobs:
           ref: ${{ needs.resolve.outputs.core }}
           path: src
           persist-credentials: false
+      - name: Provide sha256sum on older macOS hosts
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v sha256sum; then
+            mkdir -p "$RUNNER_TEMP/tools"
+            printf '#!/bin/bash\nexec shasum -a 256 "$@"\n' > "$RUNNER_TEMP/tools/sha256sum"
+            chmod +x "$RUNNER_TEMP/tools/sha256sum"
+            echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+          fi
       - name: Apply source and flower core patches in order
         run: bash ci/scripts/apply-playbot.sh src "$PATCH_SET" > patches.sha256
       - name: Fetch pinned modules and apply their patches
@@ -99,8 +108,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: playbot-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: playbot-${{ matrix.runner }}-
+          key: playbot-${{ runner.os == 'Linux' && 'noble-clang18' || matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            playbot-${{ runner.os == 'Linux' && 'noble-clang18' || matrix.runner }}-
+            playbot-${{ matrix.runner }}-
       - name: Build and install core with static modules
         shell: bash
         run: |
