@@ -1,0 +1,144 @@
+diff --git a/src/server/game/Entities/Player/Player.h b/src/server/game/Entities/Player/Player.h
+index f21b948ee59..b2870853fb9 100644
+--- a/src/server/game/Entities/Player/Player.h
++++ b/src/server/game/Entities/Player/Player.h
+@@ -26,6 +26,7 @@
+ #include "DBCStores.h"
+ #include "DatabaseEnvFwd.h"
+ #include "EnumFlag.h"
++#include "GameTime.h"
+ #include "GroupReference.h"
+ #include "InstanceSaveMgr.h"
+ #include "Item.h"
+@@ -1069,9 +1070,11 @@ struct PendingSpellCastRequest
+     bool isItem = false;
+     bool cancelInProgress = false;
+     uint32 ItemEntry = 0;
++    SystemTimePoint QueuedTime;
+ 
+     PendingSpellCastRequest(uint32 spellId, uint32 category, WorldPacket&& packet, bool item = false, bool cancel = false, uint32 itemEntry = 0)
+-        : spellId(spellId), category(category), requestPacket(std::move(packet)), isItem(item) , cancelInProgress(cancel), ItemEntry(itemEntry) {}
++        : spellId(spellId), category(category), requestPacket(std::move(packet)), isItem(item) , cancelInProgress(cancel), ItemEntry(itemEntry),
++          QueuedTime(GameTime::GetSystemTime()) {}
+ };
+ 
+ class Player : public Unit, public GridObject<Player>
+@@ -2711,6 +2714,7 @@ class Player : public Unit, public GridObject<Player>
+     bool CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo, uint32 itemEntry = 0);
+     void ExecuteOrCancelSpellCastRequest(PendingSpellCastRequest* castRequest, bool isCancel = false);
+     bool CanRequestSpellCast(SpellInfo const* spellInfo, uint32 itemEntry = 0);
++    [[nodiscard]] Optional<SystemTimePoint> GetQueuedCastEarliestGcdStart() const;
+ 
+ protected:
+     Unit* SelectCharmedAIGroupTarget(float distance) const;
+@@ -3091,6 +3095,7 @@ class Player : public Unit, public GridObject<Player>
+     bool _expectingChangeTransport;
+     uint32 _pendingFlightChangeCounter;
+     Optional<bool> _pendingCanFlyResync = { };
++    Optional<SystemTimePoint> _executingCastRequestQueuedTime = { };
+     uint32 _mapChangeOrderCounter;
+     Optional<uint32> _rootAppliedTime;
+     Optional<uint32> _rootLandingGraceStartTime;
+diff --git a/src/server/game/Entities/Player/PlayerUpdates.cpp b/src/server/game/Entities/Player/PlayerUpdates.cpp
+index a8189aeaa36..7c125693237 100644
+--- a/src/server/game/Entities/Player/PlayerUpdates.cpp
++++ b/src/server/game/Entities/Player/PlayerUpdates.cpp
+@@ -2421,6 +2421,15 @@ uint32 Player::GetSpellQueueWindow() const
+     return sWorld->getIntConfig(CONFIG_SPELL_QUEUE_WINDOW);
+ }
+ 
++Optional<SystemTimePoint> Player::GetQueuedCastEarliestGcdStart() const
++{
++    if (!_executingCastRequestQueuedTime)
++        return {};
++
++    // Bounded by the queue window too, so a replay after a long world update still gets most of its GCD
++    return std::max(*_executingCastRequestQueuedTime, GameTime::GetSystemTime() - Milliseconds(GetSpellQueueWindow()));
++}
++
+ bool Player::CanExecutePendingSpellCastRequest(SpellInfo const* spellInfo, uint32 itemEntry /*= 0*/)
+ {
+     if (GetSpellHistory()->HasGlobalCooldown(spellInfo))
+@@ -2479,10 +2488,13 @@ void Player::ExecuteOrCancelSpellCastRequest(PendingSpellCastRequest* request, b
+ 
+     if (WorldSession* session = GetSession())
+     {
++        _executingCastRequestQueuedTime = request->QueuedTime;
+         if (request->isItem)
+             session->HandleUseItemOpcode(request->requestPacket);
+         else
+             session->HandleCastSpellOpcode(request->requestPacket);
++
++        _executingCastRequestQueuedTime.reset();
+     }
+ }
+ 
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index 41177c728cb..31de8e94dfd 100644
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -9440,9 +9440,13 @@ void Spell::TriggerGlobalCooldown()
+             gcd = MAX_GCD;
+     }
+ 
++    Optional<SystemTimePoint> earliestStart;
++    if (Player* player = unitCaster->ToPlayer(); player && !IsTriggered())
++        earliestStart = player->GetQueuedCastEarliestGcdStart();
++
+     // Only players or controlled units have global cooldown
+     if (unitCaster->GetCharmInfo() || unitCaster->IsPlayer())
+-        unitCaster->GetSpellHistory()->AddGlobalCooldown(m_spellInfo, gcd);
++        unitCaster->GetSpellHistory()->AddGlobalCooldown(m_spellInfo, gcd, earliestStart);
+ }
+ 
+ void Spell::CancelGlobalCooldown()
+diff --git a/src/server/game/Spells/SpellHistory.cpp b/src/server/game/Spells/SpellHistory.cpp
+index a5afc8a788c..9eab4fbf072 100644
+--- a/src/server/game/Spells/SpellHistory.cpp
++++ b/src/server/game/Spells/SpellHistory.cpp
+@@ -737,9 +737,22 @@ uint32 SpellHistory::GetRemainingGlobalCooldown(SpellInfo const* spellInfo) cons
+     return uint32(std::chrono::duration_cast<std::chrono::milliseconds>(itr->second - now).count());
+ }
+ 
+-void SpellHistory::AddGlobalCooldown(SpellInfo const* spellInfo, uint32 duration)
++void SpellHistory::AddGlobalCooldown(SpellInfo const* spellInfo, uint32 duration, Optional<Clock::time_point> earliestStart /*= {}*/)
+ {
+-    _globalCooldowns[spellInfo->StartRecoveryCategory] = GameTime::GetSystemTime() + std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(duration));
++    Clock::time_point start = GameTime::GetSystemTime();
++
++    // A cast replayed from the spell queue continues from where the previous GCD ended, not from the later update that
++    // picked it up, as long as that end is no earlier than earliestStart. The client starts its GCD when it sends the
++    // cast and never learns of that delay, so it would add up over back-to-back queued casts until one lands outside
++    // the queue window and fails.
++    if (earliestStart)
++    {
++        auto itr = _globalCooldowns.find(spellInfo->StartRecoveryCategory);
++        if (itr != _globalCooldowns.end() && itr->second >= *earliestStart && itr->second < start)
++            start = itr->second;
++    }
++
++    _globalCooldowns[spellInfo->StartRecoveryCategory] = start + std::chrono::duration_cast<Clock::duration>(std::chrono::milliseconds(duration));
+ }
+ 
+ void SpellHistory::CancelGlobalCooldown(SpellInfo const* spellInfo)
+diff --git a/src/server/game/Spells/SpellHistory.h b/src/server/game/Spells/SpellHistory.h
+index 38e35195ea7..51b4c5fdcc4 100644
+--- a/src/server/game/Spells/SpellHistory.h
++++ b/src/server/game/Spells/SpellHistory.h
+@@ -20,6 +20,7 @@
+ 
+ #include "DatabaseEnvFwd.h"
+ #include "GameTime.h"
++#include "Optional.h"
+ #include "SharedDefines.h"
+ #include <unordered_map>
+ #include <vector>
+@@ -126,7 +127,7 @@ class AC_GAME_API SpellHistory
+     // Global cooldown
+     [[nodiscard]] bool HasGlobalCooldown(SpellInfo const* spellInfo) const;
+     [[nodiscard]] uint32 GetRemainingGlobalCooldown(SpellInfo const* spellInfo) const;
+-    void AddGlobalCooldown(SpellInfo const* spellInfo, uint32 duration);
++    void AddGlobalCooldown(SpellInfo const* spellInfo, uint32 duration, Optional<Clock::time_point> earliestStart = {});
+     void CancelGlobalCooldown(SpellInfo const* spellInfo);
+ 
+     static void GetCooldownDurations(SpellInfo const* spellInfo, uint32 itemId, int32* cooldown, uint32* categoryId, int32* categoryCooldown);
