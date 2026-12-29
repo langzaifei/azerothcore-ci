@@ -163,7 +163,7 @@ jobs:
             else
               printf 'Custom patches: `patches_flower/`\n\n'
             fi
-            printf '[Zul’Aman 10H setup](%s/%s/blob/%s/patches_flower/README.md) · Manual SQL in `sql/mod-zulaman-reborn/`\n\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_SHA"
+            printf '[Zul’Aman 10H setup](%s/%s/blob/%s/patches_flower/README.md) · AzerothCore World updater (`MODULE`)\n\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_SHA"
             printf '```\n%s\n```\n\n' "$MODULES_LOCK"
             printf '[Build log](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
           } > notes.md

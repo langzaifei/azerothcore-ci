@@ -178,3 +178,24 @@ diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
      for (std::list<TargetInfo>::iterator ihit = m_UniqueTargetInfo.begin(); ihit != m_UniqueTargetInfo.end(); ++ihit)
          DoAllEffectOnTarget(&(*ihit));
 
+diff --git a/src/server/apps/worldserver/Main.cpp b/src/server/apps/worldserver/Main.cpp
+--- a/src/server/apps/worldserver/Main.cpp
++++ b/src/server/apps/worldserver/Main.cpp
+@@ -449,5 +449,16 @@ bool StartDB()
+     // Load databases
+-    DatabaseLoader loader("server.worldserver", DatabaseLoader::DATABASE_MASK_ALL, AC_MODULES_LIST);
++    // Module configs are already loaded. Exclude only the disabled raid from
++    // SQL discovery, leaving DatabaseLoader's update mask and tracking intact.
++    std::string sqlModules = AC_MODULES_LIST;
++    if (!sConfigMgr->GetOption<bool>("ZulAmanReborn.Enable", false))
++    {
++        constexpr std::string_view name = "mod-zulaman-reborn";
++        auto pos = sqlModules.find(name);
++        if (pos != std::string::npos && (pos == 0 || sqlModules[pos - 1] == ',') &&
++            (pos + name.size() == sqlModules.size() || sqlModules[pos + name.size()] == ','))
++            sqlModules.erase(pos, name.size() + 1);
++    }
++    DatabaseLoader loader("server.worldserver", DatabaseLoader::DATABASE_MASK_ALL, sqlModules);
+     loader
+         .AddDatabase(LoginDatabase, "Login")
+         .AddDatabase(CharacterDatabase, "Character")

@@ -54,19 +54,25 @@ while read -r repo branch sha; do
   fi
 done < modules.lock
 
-# Standalone Flower module. Keep installation, migration and removal SQL out of the updater.
+# Local Flower module. Only the standard db-world tree belongs in the updater.
 za=src/modules/mod-zulaman-reborn
 cmp "$za/conf/zulaman_reborn.conf.dist" "$out/etc/modules/zulaman_reborn.conf.dist"
-for marker in 'go_za25_portal' 'at_za25_classic_door' 'ZA25: enabled=' 'ZA10 swipe' 'ZA10 hatchery'; do
+for marker in 'go_za25_portal' 'at_za25_classic_door' 'ZA25: enabled=' 'ZA10: 10H data or portal missing' 'ZA10 swipe' 'ZA10 hatchery'; do
   LC_ALL=C grep -aFq "$marker" "$out/bin/worldserver" || { echo "Missing $marker" >&2; exit 1; }
 done
 if LC_ALL=C grep -aEq 'ZA10 startup reset:|ResetOnStartup|DELETE FROM instance WHERE map=568 AND difficulty=2' "$out/bin/worldserver"; then
   echo 'Obsolete ZulAman startup reset detected' >&2
   exit 1
 fi
+updates=sql-source/modules/mod-zulaman-reborn/data/sql/db-world
+baseline=2026_12_29_00_zulaman_reborn.sql
+mkdir -p "$out/$updates"
+cp -a "$za/data/sql/db-world/." "$out/$updates/"
+test -s "$out/$updates/$baseline"
+test ! -e "$out/$updates/uninstall.sql"
 manual=sql/mod-zulaman-reborn
 mkdir -p "$out/$manual"
-cp "$za"/sql/{install,upgrade_entrances,upgrade_heroic,upgrade_10h,uninstall}.sql "$out/$manual/"
+cp "$za"/sql/{upgrade_10h,uninstall}.sql "$out/$manual/"
 cp ci/patches_flower/README.md "$za/tools/client_dbc.py" "$out/$manual/"
 
 test -d "$out/bin/lua_scripts/extensions"
@@ -94,7 +100,7 @@ tar -C "$out" -czf "dist/$package" .
 cd dist
 tar -tzf "$package" > "$package.list"
 for file in bin/authserver bin/worldserver etc/authserver.conf.dist etc/worldserver.conf.dist BUILD-MANIFEST.txt \
-  etc/modules/zulaman_reborn.conf.dist "$manual"/{install,upgrade_entrances,upgrade_heroic,upgrade_10h,uninstall}.sql \
+  etc/modules/zulaman_reborn.conf.dist "$updates/$baseline" "$manual"/{upgrade_10h,uninstall}.sql \
   "$manual"/{README.md,client_dbc.py}; do
   grep -Fxq "./$file" "$package.list"
 done

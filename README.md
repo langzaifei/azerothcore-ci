@@ -28,6 +28,10 @@ bin/worldserver --version
 
 压缩包包含 `bin/lib/` 动态库、OpenSSL legacy provider、`etc/` 配置模板和 `sql-source/`。数据库服务、游戏数据及正式服配置需单独准备。首次安装请把 `.conf.dist` 复制为 `.conf`，设置本机数据库连接、两端的 `SourceDirectory` 和 World 的 `DataDir`。升级前先停服并备份数据库和配置，保留原有 `.conf` 文件。
 
+## 祖阿曼再临数据库
+
+Linux 和 Mac 都通过 AzerothCore 世界库更新器安装和升级。设置 `ZulAmanReborn.Enable = 1`，确认 `Updates.EnableDatabases` 包含世界库位 `4`（如 `4` 或 `7`），然后启动 World。`SourceDirectory` 指向包内的 `sql-source`，`MySQLExecutable` 指向可用的 MySQL 客户端。首次启动前请备份数据库，核对[旧服升级说明](patches_flower/README.md#旧服与客户端)。
+
 ## Patches
 
 `patches/` holds the changes that are not upstream yet. Each one is applied with

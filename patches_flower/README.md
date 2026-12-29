@@ -39,21 +39,21 @@ for f in etc/*.conf.dist etc/modules/*.conf.dist; do cp -n "$f" "${f%.dist}"; do
 
 1. 准备 MySQL 8.0。通过 `sudo mysql` 建立四个空库 `acore_auth`、`acore_world`、`acore_characters`、`acore_playerbots`，字符集 `utf8mb4`。为本地服务账号设置独立密码，授予这四个库的建表、读写和更新权限。可对每个库分别授予库级 `ALL PRIVILEGES`。再临安装需要建存储过程的权限。不要把数据库密码放进 Git。
 2. 配置 `etc/authserver.conf` 和 `etc/worldserver.conf` 中的 `LoginDatabaseInfo`，以及后者的 `WorldDatabaseInfo`、`CharacterDatabaseInfo`。在 `etc/modules/playerbots.conf` 设置 `PlayerbotsDatabaseInfo`。两端的 `SourceDirectory` 均应指向 `/opt/azerothcore/sql-source`。用自己的 3.3.5a 12340 数据准备 `dbc`、`maps`、`vmaps`、`mmaps` 等目录，设置 `DataDir` 指向其父目录。确认 `etc/modules/zulaman_reborn.conf` 中 `ZulAmanReborn.Enable = 1`。
-3. 在 `/opt/azerothcore/bin` 下分两个终端依次执行 `./authserver`、`./worldserver`，按核心提示初始化基础库并完成更新。确认世界库已装好，控制台执行 `server shutdown 5`，等待 World 退出。若已有更新完成的基础库，可以直接在停服时安装。
-4. **仅首次安装再临**，用有权限的账号执行下列命令。`acore` 是示例账号。不要加 `--force`。已有当前十人英雄记录时跳过导入。
+3. 世界库更新沿用 AzerothCore 的 `DatabaseLoader`。全新安装保留 `Updates.EnableDatabases = 7`。已有基础库需要启用世界库位 `4`，仅更新世界库时可设为 `4`。确认 `mysql` 在执行路径中，或把 `MySQLExecutable` 设成客户端绝对路径。该开关也会执行其他待处理的世界库更新。
+4. 在 `/opt/azerothcore/bin` 下分两个终端依次执行 `./authserver`、`./worldserver`。核心完成基础库更新后，自动扫描 `sql-source/modules/mod-zulaman-reborn/data/sql/db-world/`。成功后会在 `acore_world.updates` 记录文件名、校验值和 `MODULE` 状态。下列命令只用于核对安装结果。
 
 ```bash
-cd /opt/azerothcore
-mysql -u acore -p acore_world < sql/mod-zulaman-reborn/install.sql
+mysql -u acore -p acore_world -e "SELECT name,state,timestamp FROM updates WHERE name LIKE '%zulaman_reborn.sql';"
 mysql -u acore -p acore_world -e 'SELECT ID,MapID,Difficulty,MaxPlayers,RaidDuration FROM mapdifficulty_dbc WHERE MapID=568; SELECT kind,COUNT(*) FROM za25_registry GROUP BY kind;'
-cd bin && ./worldserver
 ```
 
 预期英雄记录为 `9568 / 568 / 2 / 10 / 604800`，登记中有 36 件装备、45 种 NPC 和一个传送门。检查启动日志 `ZA25: enabled=`。新服在 World 控制台用 `account create` 创建自己的账号。跨机器登录还要配置 `acore_auth.realmlist` 的地址及相应网络访问。测试原门、英雄传送门和在副本内重新登录，重启后核对进度。
 
 ## 旧服与客户端
 
-五份 SQL 均放在 `sql/mod-zulaman-reborn/`，不进入自动更新树。旧服先备份并停服，核对具体版本，按需单独执行。旧引路人入口用 `upgrade_entrances.sql`，旧 264/271 装备用 `upgrade_heroic.sql`，旧 25 人难度 1 用 `upgrade_10h.sql`。最后一份会跨库迁移 `acore_characters` 中的存档和重置时间，角色库改过名时先核对脚本。`uninstall.sql` 仅供明确卸载，默认保留装备。不要批量导入这个目录。
+启用前备份世界库和角色库。`ZulAmanReborn.Enable = 0` 跳过该模块的 SQL 并保留已安装数据。设为 `1` 后重启 World，核心会执行尚未应用的更新。首次安装需要建登记表、临时表和创建、执行、删除存储过程的权限。数据库冲突会回滚游戏数据并按核心规则中止启动，修复冲突后重试。不要使用 `--dry-run` 测试在线数据库。后续改动按日期新增唯一文件名，避免修改已经发布的 SQL。
+
+首次接入更新器时会校验已有十人英雄数据，并处理旧引路人和 264/271 装备。旧版 25 人难度迁移还会同步原存档与重置时间，只适用于同一 MySQL 实例中的 `acore_world` 和 `acore_characters`，世界库用户需能读写对应存档。自定义库名的旧 25 人传送门版本请先停服，核对并调整 `sql/mod-zulaman-reborn/upgrade_10h.sql` 的角色库名后离线迁移。`uninstall.sql` 仅供关闭模块并停服后明确卸载，默认保留装备。两个维护脚本均不在自动扫描目录内。
 
 客户端须使用匹配的再临补丁，包含十人英雄难度、遭遇和 36 件物品。服务端包不含客户端文件。已有配套 MPQ 时无需重新生成。自行准备时，可从自有客户端提取 `MapDifficulty.dbc` 和 `DungeonEncounter.dbc` 到同一输入目录，用以下命令输出到尚不存在的新目录，再将两表放回客户端补丁的 `DBFilesClient/`。工具保持同地图记录相邻，避免角色在副本内重登崩溃。它只处理这两表，不生成物品表或 MPQ。保留原有配套 `Item.dbc`，勿覆盖其他自定义记录。服务端采用 SQL 注册难度。
 
@@ -68,7 +68,7 @@ python3 /opt/azerothcore/sql/mod-zulaman-reborn/client_dbc.py ./input-dbc ./outp
 | 顺序 | 相对 `patches_flower/` 的路径 | 应用位置和作用 |
 |---|---|---|
 | 0049 | `0049-playbot-server.patch` | 核心仓库，原有 Flower 服务端定制 |
-| 0050 | `0050-azerothcore-zulaman-reborn.patch` | 核心仓库，SmartAI 英雄事件、骑兵坐骑、双坦横扫和军刀猛击，共 2 个文件 |
+| 0050 | `0050-azerothcore-zulaman-reborn.patch` | 核心仓库，SmartAI 英雄事件、骑兵坐骑、双坦横扫、军刀猛击和模块 SQL 开关 |
 | 0051 | `0051-zulaman-reborn-scripts.patch` | 核心仓库，祖阿曼六王、实例、路线、救援和灭团重开，共 8 个文件 |
 | 0052 | `0052-playerbots-zulaman-reborn.patch` | `modules/mod-playerbots` 仓库，站位、避让、治疗和驱散，共 4 个文件 |
 | 模块安装 | `modules/mod-zulaman-reborn.patch` | 新建 `modules/mod-zulaman-reborn/`，只安装模块源文件、配置模板、SQL、客户端表工具和 CMake 文件 |

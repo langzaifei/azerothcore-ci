@@ -15,10 +15,11 @@ diff --git a/conf/zulaman_reborn.conf.dist b/conf/zulaman_reborn.conf.dist
 new file mode 100644
 --- /dev/null
 +++ b/conf/zulaman_reborn.conf.dist
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,24 @@
 +[worldserver]
-+# Restart worldserver after changes. Enable=0 blocks normal entry, SQL stays installed.
-+ZulAmanReborn.Enable = 1
++# Set to 1 and enable the World bit (4) in Updates.EnableDatabases for installation.
++# Restart World after changes. 0 skips this module's updates and keeps installed data.
++ZulAmanReborn.Enable = 0
 +# 80, 10-player Heroic. Base HP below uses the original 25-player budget.
 +ZulAmanReborn.BossHealthRate = 0.45
 +ZulAmanReborn.BossDamageRate = 2.0
@@ -39,6 +40,373 @@ new file mode 100644
 +ZulAmanReborn.TimedRun.Enable = 1
 +ZulAmanReborn.TimedRun.InitialMinutes = 25
 +ZulAmanReborn.WarBear.Enable = 1
+diff --git a/data/sql/db-world/2026_12_29_00_zulaman_reborn.sql b/data/sql/db-world/2026_12_29_00_zulaman_reborn.sql
+new file mode 100644
+--- /dev/null
++++ b/data/sql/db-world/2026_12_29_00_zulaman_reborn.sql
+@@ -0,0 +1,362 @@
++-- AzerothCore MODULE baseline for new worlds and pre-updater installations.
++-- The core tracks files in updates. za25_registry records ownership, not versions.
++-- Keep future changes in separately dated files. Never reset current 10H saves.
++SET NAMES utf8mb4;
++CREATE TABLE IF NOT EXISTS za25_registry (
++ kind varchar(12) NOT NULL, id int unsigned NOT NULL, source_id int unsigned NOT NULL,
++ PRIMARY KEY(kind,id)
++) ENGINE=InnoDB;
++DROP PROCEDURE IF EXISTS za10_world_20261229;
++DELIMITER //
++CREATE PROCEDURE za10_world_20261229() SQL SECURITY INVOKER
++BEGIN
++ DECLARE n INT;
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
++ START TRANSACTION;
++ IF (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND engine='InnoDB'
++     AND table_name IN ('za25_registry','mapdifficulty_dbc','dungeon_access_template','gameobject_template',
++     'gameobject','areatrigger_scripts','dungeonencounter_dbc','instance_encounters','creature_template',
++     'creature_template_model','creature','item_template','item_dbc','item_template_locale',
++     'creature_loot_template','gameobject_template_addon','gameobject_loot_template'))<>17
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 requires transactional world tables'; END IF;
++
++ -- Upgrade registered legacy gear, including retained items after uninstall.
++ IF EXISTS (SELECT 1 FROM za25_registry z JOIN item_template i ON i.entry=z.id
++            WHERE z.kind='item' AND i.ItemLevel IN (264,271)) THEN
++  IF (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
++      AND table_name IN ('item_template','item_dbc','za25_registry') AND engine='InnoDB')<>3
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 transactional tables required'; END IF;
++  CREATE TEMPORARY TABLE za25_gear (boss INT, art INT PRIMARY KEY, budget INT UNIQUE, rollgroup INT, legacy INT UNIQUE);
++  INSERT INTO za25_gear VALUES
++  (23576,33191,50625,1,49907),(23576,33327,50701,1,50060),(23576,33203,50629,2,50418),(23576,33285,50686,2,50032),(23576,33206,50673,3,50022),(23576,33211,50707,3,50067),
++  (23574,33214,50672,1,50412),(23574,33283,50685,1,50028),(23574,33215,50606,2,49951),(23574,33286,50626,2,50202),(23574,33281,50700,3,50061),(23574,33293,50664,3,50008),
++  (23578,33326,50729,1,50065),(23578,33332,50616,1,49976),(23578,33328,50689,2,50038),(23578,33329,50656,2,50001),(23578,33354,50608,3,49968),(23578,33357,50699,3,50062),
++  (23577,33297,50647,1,49989),(23577,33533,50645,1,49988),(23577,33299,50674,2,50020),(23577,33300,50715,2,50171),(23577,33303,50639,3,49906),(23577,33317,50717,3,50172),
++  (24239,33828,50366,1,50359),(24239,33829,50348,1,50353),(24239,33453,50661,2,50006),(24239,33421,50640,2,49986),(24239,33465,50695,3,50040),(24239,33389,50676,3,50016),
++  (23863,33467,50732,1,50427),(23863,33468,50734,1,50428),(23863,33476,50737,2,50012),(23863,33493,50736,2,50426),(23863,33478,50730,3,50070),(23863,33494,50731,4,50429);
++  IF EXISTS (SELECT 1 FROM za25_gear g LEFT JOIN item_template a ON a.entry=g.art LEFT JOIN item_template b ON b.entry=g.budget
++             WHERE a.entry IS NULL OR b.entry IS NULL OR a.class<>b.class OR a.subclass<>b.subclass OR a.InventoryType<>b.InventoryType
++                OR b.ItemLevel<>IF(g.boss=23863,284,277) OR b.RequiredLevel<>80 OR (b.Flags & 8)=0
++                OR (g.art=33828 AND (b.spellid_1<>71642 OR b.spelltrigger_1<>1))
++                OR (g.art=33829 AND (b.spellid_1<>71645 OR b.spelltrigger_1<>1)))
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item budget mismatch'; END IF;
++  IF (SELECT COUNT(*) FROM za25_registry WHERE kind='item')<>36 OR
++     (SELECT COUNT(*) FROM za25_gear g
++      JOIN za25_registry z ON z.kind='item' AND z.source_id=g.art AND z.id=900000+g.art
++      JOIN item_template a ON a.entry=g.art JOIN item_template i ON i.entry=z.id
++      JOIN item_template p ON p.entry=g.legacy JOIN item_template b ON b.entry=g.budget
++      JOIN item_template_locale l ON l.ID=z.id AND l.locale='zhCN'
++      JOIN item_dbc d ON d.ID=z.id
++      WHERE i.name=CONCAT(a.name,' Reborn') AND i.description='Zul''Aman Reborn' AND i.displayid=a.displayid
++        AND i.ItemLevel=IF(g.boss=23863,271,264) AND i.RequiredLevel=80 AND i.bonding=1
++        AND i.class=b.class AND i.subclass=b.subclass AND i.InventoryType=b.InventoryType
++        AND i.Material=b.Material AND i.SoundOverrideSubclass=b.SoundOverrideSubclass
++        AND d.ClassID=i.class AND d.SubclassID=i.subclass AND d.Material=i.Material AND d.DisplayInfoID=i.displayid
++        AND d.Sound_Override_Subclassid=i.SoundOverrideSubclass AND d.InventoryType=i.InventoryType AND d.SheatheType=i.sheath
++        AND (i.Flags<=>p.Flags AND i.BuyPrice<=>p.BuyPrice AND i.SellPrice<=>p.SellPrice
++          AND i.ItemLevel<=>p.ItemLevel AND i.maxcount<=>p.maxcount AND i.armor<=>p.armor
++          AND i.block<=>p.block AND i.sheath<=>p.sheath AND i.socketBonus<=>p.socketBonus
++          AND i.ItemLimitCategory<=>p.ItemLimitCategory AND i.stat_type1<=>p.stat_type1 AND i.stat_value1<=>p.stat_value1
++          AND i.stat_type2<=>p.stat_type2 AND i.stat_value2<=>p.stat_value2 AND i.stat_type3<=>p.stat_type3
++          AND i.stat_value3<=>p.stat_value3 AND i.stat_type4<=>p.stat_type4 AND i.stat_value4<=>p.stat_value4
++          AND i.stat_type5<=>p.stat_type5 AND i.stat_value5<=>p.stat_value5 AND i.stat_type6<=>p.stat_type6
++          AND i.stat_value6<=>p.stat_value6 AND i.stat_type7<=>p.stat_type7 AND i.stat_value7<=>p.stat_value7
++          AND i.stat_type8<=>p.stat_type8 AND i.stat_value8<=>p.stat_value8 AND i.stat_type9<=>p.stat_type9
++          AND i.stat_value9<=>p.stat_value9 AND i.stat_type10<=>p.stat_type10 AND i.stat_value10<=>p.stat_value10
++          AND i.dmg_min1<=>p.dmg_min1 AND i.dmg_max1<=>p.dmg_max1 AND i.spellid_1<=>p.spellid_1
++          AND i.socketColor_1<=>p.socketColor_1 AND i.socketColor_2<=>p.socketColor_2 AND i.socketColor_3<=>p.socketColor_3))<>36
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 expected 36 intact normal items, check ownership or prior upgrade'; END IF;
++  UPDATE item_template i JOIN za25_gear g ON i.entry=900000+g.art
++  JOIN item_template b ON b.entry=g.budget JOIN za25_registry z ON z.kind='item' AND z.id=i.entry AND z.source_id=g.art
++  SET i.Flags=b.Flags, i.BuyPrice=b.BuyPrice, i.SellPrice=b.SellPrice,
++      i.ItemLevel=b.ItemLevel, i.maxcount=b.maxcount, i.armor=b.armor,
++      i.block=b.block, i.sheath=b.sheath, i.socketBonus=b.socketBonus,
++      i.ItemLimitCategory=b.ItemLimitCategory, i.stat_type1=b.stat_type1, i.stat_value1=b.stat_value1,
++      i.stat_type2=b.stat_type2, i.stat_value2=b.stat_value2, i.stat_type3=b.stat_type3,
++      i.stat_value3=b.stat_value3, i.stat_type4=b.stat_type4, i.stat_value4=b.stat_value4,
++      i.stat_type5=b.stat_type5, i.stat_value5=b.stat_value5, i.stat_type6=b.stat_type6,
++      i.stat_value6=b.stat_value6, i.stat_type7=b.stat_type7, i.stat_value7=b.stat_value7,
++      i.stat_type8=b.stat_type8, i.stat_value8=b.stat_value8, i.stat_type9=b.stat_type9,
++      i.stat_value9=b.stat_value9, i.stat_type10=b.stat_type10, i.stat_value10=b.stat_value10,
++      i.dmg_min1=b.dmg_min1, i.dmg_max1=b.dmg_max1, i.spellid_1=b.spellid_1,
++      i.socketColor_1=b.socketColor_1, i.socketColor_2=b.socketColor_2, i.socketColor_3=b.socketColor_3;
++  IF ROW_COUNT()<>36 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 incomplete upgrade'; END IF;
++  UPDATE item_dbc d JOIN za25_gear g ON d.ID=900000+g.art JOIN item_template i ON i.entry=d.ID
++  SET d.SheatheType=i.sheath WHERE d.SheatheType<>i.sheath;
++  IF (SELECT COUNT(*) FROM za25_gear g JOIN item_template i ON i.entry=900000+g.art JOIN item_dbc d ON d.ID=i.entry
++      WHERE i.ItemLevel=IF(g.boss=23863,284,277) AND i.Flags & 8 AND d.SheatheType=i.sheath)<>36
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 heroic verification failed'; END IF;
++  DROP TEMPORARY TABLE za25_gear;
++ END IF;
++ -- Fresh install, or reinstall with retained items. All game data is transactional.
++ IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind<>'item') THEN
++  IF EXISTS (SELECT 1 FROM za25_registry WHERE kind<>'item') OR EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 OR (MapID=568 AND Difficulty IN (1,2)))
++     OR EXISTS (SELECT 1 FROM dungeon_access_template WHERE map_id=568 AND difficulty IN (1,2))
++     OR EXISTS (SELECT 1 FROM dungeonencounter_dbc WHERE ID BETWEEN 9560 AND 9565 OR (MapID=568 AND Difficulty IN (1,2)))
++     OR EXISTS (SELECT 1 FROM instance_encounters WHERE entry BETWEEN 9560 AND 9565)
++     OR EXISTS (SELECT 1 FROM creature_loot_template WHERE Entry BETWEEN 923000 AND 925000)
++     OR EXISTS (SELECT 1 FROM gameobject_loot_template WHERE Entry BETWEEN 956801 AND 956805)
++     OR EXISTS (SELECT 1 FROM item_template_locale l WHERE ID BETWEEN 933000 AND 933899 AND NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=l.ID))
++     OR EXISTS (SELECT 1 FROM creature_template_model WHERE CreatureID BETWEEN 923000 AND 925000)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 already installed or ID range occupied'; END IF;
++  IF NOT EXISTS (SELECT 1 FROM dungeon_access_template WHERE map_id=568 AND difficulty=0)
++     OR NOT EXISTS (SELECT 1 FROM creature WHERE map=568 AND spawnMask & 1)
++     OR NOT EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND spawnMask & 1)
++     OR (SELECT COUNT(*) FROM item_template WHERE entry IN (33809,49426,49908))<>3
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 missing world data'; END IF;
++  INSERT INTO mapdifficulty_dbc (ID,MapID,Difficulty,Message_Lang_enUS,RaidDuration,MaxPlayers,Difficultystring)
++  VALUES(9568,568,2,'',604800,10,'RAID_DIFFICULTY_10PLAYER');
++  INSERT INTO dungeon_access_template(map_id,difficulty,min_level,max_level,min_avg_item_level,comment)
++  VALUES(568,2,80,0,0,'ZA25 Reborn');
++  INSERT INTO za25_registry VALUES('access',LAST_INSERT_ID(),568);
++
++  -- BEGIN ZA25 entrances
++  IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal')
++     OR EXISTS (SELECT 1 FROM gameobject_template WHERE entry=956880)
++     OR EXISTS (SELECT 1 FROM gameobject_template_addon WHERE entry=956880)
++     OR EXISTS (SELECT 1 FROM gameobject WHERE id=956880)
++     OR EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 portal ID or original entrance script already occupied'; END IF;
++  IF NOT EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing original Zul Aman entrance 4738'; END IF;
++  -- Use the existing Caverns of Time portal appearance only. No native teleport spell.
++  INSERT INTO gameobject_template(entry,type,displayId,name,size,Data17,Data18,ScriptName,VerifiedBuild)
++  VALUES(956880,10,8475,'祖阿曼·再临传送门（80级 · 10人英雄）',1.35,1,1,'go_za25_portal',12340);
++  INSERT INTO gameobject(id,map,position_x,position_y,position_z,orientation,rotation2,rotation3,spawntimesecs,animprogress,state,Comment)
++  VALUES(956880,530,6856.5,-7995.5,192.36,1.5707963,0.70710678,0.70710678,120,255,1,'ZA25 portal');
++  INSERT INTO za25_registry VALUES('portal',LAST_INSERT_ID(),956880);
++  INSERT INTO areatrigger_scripts(entry,ScriptName) VALUES(4738,'at_za25_classic_door');
++  -- END ZA25 entrances
++
++  -- Order and completion bits match the original map's 778..783 encounters.
++  CREATE TEMPORARY TABLE za25_profile (npc INT PRIMARY KEY, lvl INT, hp INT, dmg FLOAT, encounter INT NULL);
++  INSERT INTO za25_profile VALUES
++  (23574,83,20000000,74,0),(23576,83,18000000,78,1),(23578,83,23000000,76,2),
++  (23577,83,18800000,74,3),(24239,83,28000000,75,4),(23863,83,38000000,86,5),
++  (24144,83,3000000,53,NULL),(24143,83,3000000,47,NULL),(24224,82,170000,1,NULL),
++  (24858,81,115000,5,NULL),(23818,81,380000,5,NULL),(23598,80,100000,4,NULL),
++  (24159,80,42000,4,NULL),(24225,81,165000,13,NULL),
++  (24240,82,1250000,12,NULL),(24241,82,1600000,22,NULL),(24242,82,1350000,16,NULL),
++  (24243,82,1500000,18,NULL),(24244,82,1200000,4,NULL),(24245,82,1450000,15,NULL),
++  (24246,82,1350000,19,NULL),(24247,82,1550000,20,NULL),
++  (23542,81,260000,14,NULL),(23580,82,900000,30,NULL),(23581,82,230000,10,NULL),
++  (23582,81,280000,17,NULL),(23584,82,530000,25,NULL),(23586,80,50000,5,NULL),
++  (23596,82,220000,12,NULL),(23597,82,1200000,26,NULL),(23774,81,330000,17,NULL),
++  (23834,80,180000,14,NULL),(23889,80,42000,5,NULL),(24043,80,180000,11,NULL),
++  (24047,80,50000,6,NULL),(24059,81,320000,16,NULL),(24064,80,38000,4,NULL),
++  (24065,81,280000,14,NULL),(24138,80,175000,11,NULL),(24175,81,190000,9,NULL),
++  (24179,82,245000,12,NULL),(24180,82,480000,22,NULL),(24374,82,650000,28,NULL),
++  (24530,81,290000,15,NULL),(24549,82,840000,19,NULL);
++  IF EXISTS (SELECT 1 FROM za25_profile p LEFT JOIN creature_template t ON t.entry=p.npc
++             WHERE t.entry IS NULL OR t.difficulty_entry_2<>0 OR NOT EXISTS (SELECT 1 FROM creature_template_model m WHERE m.CreatureID=p.npc))
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC missing or already has difficulty 2'; END IF;
++  -- Updated worlds store alternative entries in creature_multispawn. Check both sources.
++  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
++   IF EXISTS (SELECT 1 FROM creature c JOIN za25_profile p ON p.npc=c.id WHERE c.map<>568)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC shared outside map 568'; END IF;
++   IF EXISTS (SELECT 1 FROM creature_multispawn m JOIN creature c ON c.guid=m.spawnId JOIN za25_profile p ON p.npc=m.entry WHERE c.map<>568)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 alternative NPC shared outside map 568'; END IF;
++  ELSEIF EXISTS (SELECT 1 FROM creature c JOIN za25_profile p ON p.npc IN (c.id1,c.id2,c.id3) WHERE c.map<>568)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC shared outside map 568'; END IF;
++  INSERT INTO dungeonencounter_dbc(ID,MapID,Difficulty,OrderIndex,`Bit`,Name_Lang_enUS)
++  SELECT 9560+encounter,568,2,1000*encounter,encounter,t.name FROM za25_profile p JOIN creature_template t ON t.entry=p.npc WHERE encounter IS NOT NULL;
++  INSERT INTO instance_encounters(entry,creditType,creditEntry,lastEncounterDungeon,comment)
++  SELECT 9560+encounter,0,npc,0,CONCAT('ZA25 ',t.name) FROM za25_profile p JOIN creature_template t ON t.entry=p.npc WHERE encounter IS NOT NULL;
++
++  -- Copy entire rows, retaining immunities and flags. AI is resolved by original entry.
++  CREATE TEMPORARY TABLE za25_creatures LIKE creature_template;
++  INSERT INTO za25_creatures SELECT t.* FROM creature_template t JOIN za25_profile p ON p.npc=t.entry;
++  UPDATE za25_creatures t JOIN za25_profile p ON t.entry=p.npc
++  JOIN creature_classlevelstats s ON s.level=p.lvl AND s.class=t.unit_class
++  SET t.entry=900000+p.npc,t.minlevel=p.lvl,t.maxlevel=p.lvl,t.exp=2,
++      t.difficulty_entry_1=0,t.difficulty_entry_2=0,t.difficulty_entry_3=0,t.AIName='',t.ScriptName='',
++      t.HealthModifier=p.hp/s.basehp2,t.ManaModifier=GREATEST(t.ManaModifier,2),t.ArmorModifier=1,
++      t.DamageModifier=p.dmg,t.BaseAttackTime=2000,t.lootid=IF(p.encounter IS NULL,0,900000+p.npc),
++      t.mingold=IF(p.encounter IS NULL,0,300000),t.maxgold=IF(p.encounter IS NULL,0,450000);
++  INSERT INTO creature_template SELECT * FROM za25_creatures;
++  INSERT INTO creature_template_model SELECT 900000+m.CreatureID,m.Idx,m.CreatureDisplayID,m.DisplayScale,m.Probability,m.VerifiedBuild
++  FROM creature_template_model m JOIN za25_profile p ON m.CreatureID=p.npc;
++  UPDATE creature_template t JOIN za25_profile p ON p.npc=t.entry SET t.difficulty_entry_2=900000+p.npc;
++  INSERT INTO za25_registry SELECT 'npc',900000+npc,npc FROM za25_profile;
++  INSERT INTO za25_registry SELECT 'creature',guid,spawnMask FROM creature WHERE map=568 AND spawnMask & 1 AND NOT (spawnMask & 4);
++  INSERT INTO za25_registry SELECT 'object',guid,spawnMask FROM gameobject WHERE map=568 AND spawnMask & 1 AND NOT (spawnMask & 4);
++  UPDATE creature SET spawnMask=spawnMask | 4 WHERE map=568 AND spawnMask & 1;
++  UPDATE gameobject SET spawnMask=spawnMask | 4 WHERE map=568 AND spawnMask & 1;
++
++  -- Matching weapon/armor class, subclass and slot. Copy WotLK procs, sockets, DPS and budgets.
++  CREATE TEMPORARY TABLE za25_gear (boss INT, art INT PRIMARY KEY, budget INT UNIQUE, rollgroup INT, legacy INT UNIQUE);
++  INSERT INTO za25_gear VALUES
++  (23576,33191,50625,1,49907),(23576,33327,50701,1,50060),(23576,33203,50629,2,50418),(23576,33285,50686,2,50032),(23576,33206,50673,3,50022),(23576,33211,50707,3,50067),
++  (23574,33214,50672,1,50412),(23574,33283,50685,1,50028),(23574,33215,50606,2,49951),(23574,33286,50626,2,50202),(23574,33281,50700,3,50061),(23574,33293,50664,3,50008),
++  (23578,33326,50729,1,50065),(23578,33332,50616,1,49976),(23578,33328,50689,2,50038),(23578,33329,50656,2,50001),(23578,33354,50608,3,49968),(23578,33357,50699,3,50062),
++  (23577,33297,50647,1,49989),(23577,33533,50645,1,49988),(23577,33299,50674,2,50020),(23577,33300,50715,2,50171),(23577,33303,50639,3,49906),(23577,33317,50717,3,50172),
++  (24239,33828,50366,1,50359),(24239,33829,50348,1,50353),(24239,33453,50661,2,50006),(24239,33421,50640,2,49986),(24239,33465,50695,3,50040),(24239,33389,50676,3,50016),
++  (23863,33467,50732,1,50427),(23863,33468,50734,1,50428),(23863,33476,50737,2,50012),(23863,33493,50736,2,50426),(23863,33478,50730,3,50070),(23863,33494,50731,4,50429);
++  IF EXISTS (SELECT 1 FROM za25_gear g LEFT JOIN item_template a ON a.entry=g.art LEFT JOIN item_template b ON b.entry=g.budget
++             WHERE a.entry IS NULL OR b.entry IS NULL OR a.class<>b.class OR a.subclass<>b.subclass OR a.InventoryType<>b.InventoryType
++                OR b.ItemLevel<>IF(g.boss=23863,284,277) OR b.RequiredLevel<>80 OR (b.Flags & 8)=0
++                OR (g.art=33828 AND (b.spellid_1<>71642 OR b.spelltrigger_1<>1))
++                OR (g.art=33829 AND (b.spellid_1<>71645 OR b.spelltrigger_1<>1)))
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item budget mismatch'; END IF;
++  IF EXISTS (SELECT 1 FROM za25_gear g JOIN item_dbc d ON d.ID=900000+g.art
++             LEFT JOIN za25_registry z ON z.kind='item' AND z.id=d.ID WHERE z.id IS NULL)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item_dbc ID occupied'; END IF;
++  IF EXISTS (SELECT 1 FROM za25_registry z LEFT JOIN item_template i ON i.entry=z.id
++             LEFT JOIN item_dbc d ON d.ID=z.id
++             LEFT JOIN za25_gear g ON g.art=z.source_id LEFT JOIN item_template_locale l ON l.ID=z.id AND l.locale='zhCN'
++             WHERE z.kind='item' AND (g.art IS NULL OR i.entry IS NULL OR l.ID IS NULL OR z.id<>900000+g.art
++               OR i.ItemLevel<>IF(g.boss=23863,284,277) OR i.RequiredLevel<>80 OR (i.Flags & 8)=0
++               OR d.ID IS NULL OR d.DisplayInfoID<>i.displayid OR d.InventoryType<>i.InventoryType
++               OR d.ClassID<>i.class OR d.SubclassID<>i.subclass OR d.Material<>i.Material
++               OR d.Sound_Override_Subclassid<>i.SoundOverrideSubclass OR d.SheatheType<>i.sheath))
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 retained item data inconsistent'; END IF;
++  CREATE TEMPORARY TABLE za25_items LIKE item_template;
++  INSERT INTO za25_items SELECT b.* FROM item_template b JOIN za25_gear g ON g.budget=b.entry;
++  UPDATE za25_items b JOIN za25_gear g ON g.budget=b.entry JOIN item_template a ON a.entry=g.art
++  SET b.entry=900000+g.art,b.name=CONCAT(a.name,' Reborn'),b.displayid=a.displayid,b.bonding=1,b.description='Zul''Aman Reborn';
++  INSERT INTO item_template SELECT b.* FROM za25_items b LEFT JOIN za25_registry z ON z.id=b.entry AND z.kind='item' WHERE z.id IS NULL;
++  INSERT INTO item_dbc(ID,ClassID,SubclassID,Sound_Override_Subclassid,Material,DisplayInfoID,InventoryType,SheatheType)
++  SELECT b.entry,b.class,b.subclass,b.SoundOverrideSubclass,b.Material,b.displayid,b.InventoryType,b.sheath
++  FROM za25_items b LEFT JOIN za25_registry z ON z.id=b.entry AND z.kind='item' WHERE z.id IS NULL;
++  INSERT INTO item_template_locale(ID,locale,Name,Description,VerifiedBuild)
++  SELECT 900000+g.art,'zhCN',CONCAT(COALESCE(NULLIF(l.Name,''),a.name),'·再临'),'祖阿曼·再临',12340
++  FROM za25_gear g JOIN item_template a ON a.entry=g.art LEFT JOIN item_template_locale l ON l.ID=g.art AND l.locale='zhCN' WHERE NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=900000+g.art);
++  INSERT INTO za25_registry SELECT 'item',900000+art,art FROM za25_gear g WHERE NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=900000+g.art);
++  INSERT INTO creature_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
++  SELECT 900000+boss,900000+art,0,rollgroup,1,1,'ZA25' FROM za25_gear;
++  INSERT INTO creature_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
++  SELECT 900000+npc,49426,100,0,2,2,'ZA25' FROM za25_profile WHERE encounter IS NOT NULL;
++
++  -- A separate chest per reward tier. The fifth template is the no-mount fourth tier.
++  INSERT INTO gameobject_template(entry,type,displayId,name,size,Data0,Data1,Data3,Data11,Data15)
++  SELECT 956800+t.n,3,a.displayId,CONCAT('Amani Cache ',LEAST(t.n,4)),a.size,57,956800+t.n,1,1,1
++  FROM gameobject_template a CROSS JOIN (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5) t WHERE a.entry=187021;
++  IF ROW_COUNT()<>5 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing rescue chest'; END IF;
++  INSERT INTO gameobject_template_addon(entry,mingold,maxgold) VALUES (956801,150000,200000);
++  INSERT INTO gameobject_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment) VALUES
++  (956801,49426,100,0,1,1,'ZA25'),(956802,49908,100,0,2,2,'ZA25'),(956804,33809,100,0,1,1,'ZA25');
++  INSERT INTO gameobject_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
++  SELECT t.id,900000+g.art,0,1,1,1,'ZA25' FROM za25_gear g CROSS JOIN (SELECT 956803 id UNION ALL SELECT 956804 UNION ALL SELECT 956805) t WHERE g.boss<>23863;
++  DROP TEMPORARY TABLE za25_items,za25_gear,za25_creatures,za25_profile;
++ ELSE
++  -- Only convert existing registered installations. Never replace a foreign portal.
++  IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal') THEN
++   IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='access' AND source_id=568)
++      OR NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND ((Difficulty=1 AND MaxPlayers=25) OR (Difficulty=2 AND MaxPlayers=10)))
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 must be installed before adding the portal'; END IF;
++   -- Retire only the recorded outdoor guides. Abort on changed or shared templates.
++   IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='guide') THEN
++    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
++     IF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
++        OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id=z.source_id
++            JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530
++            AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
++        OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id=c.id WHERE c.guid<>z.id)
++        OR EXISTS (SELECT 1 FROM creature_multispawn m JOIN za25_registry z ON z.kind='guide' AND (m.spawnId=z.id OR m.entry=z.source_id))
++     THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
++    ELSEIF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
++       OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id1=z.source_id
++           JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530 AND c.id2=0 AND c.id3=0
++           AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
++       OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id IN (c.id1,c.id2,c.id3) WHERE c.guid<>z.id)
++    THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
++    DELETE c FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.id=c.guid WHERE c.map=530;
++    DELETE m FROM creature_template_model m JOIN za25_registry z ON z.kind='guide' AND z.source_id=m.CreatureID;
++    DELETE t FROM creature_template t JOIN za25_registry z ON z.kind='guide' AND z.source_id=t.entry;
++    DELETE FROM za25_registry WHERE kind='guide';
++   END IF;
++   -- BEGIN ZA25 entrances
++   IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal')
++      OR EXISTS (SELECT 1 FROM gameobject_template WHERE entry=956880)
++      OR EXISTS (SELECT 1 FROM gameobject_template_addon WHERE entry=956880)
++      OR EXISTS (SELECT 1 FROM gameobject WHERE id=956880)
++      OR EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 portal ID or original entrance script already occupied'; END IF;
++   IF NOT EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing original Zul Aman entrance 4738'; END IF;
++   -- Use the existing Caverns of Time portal appearance only. No native teleport spell.
++   INSERT INTO gameobject_template(entry,type,displayId,name,size,Data17,Data18,ScriptName,VerifiedBuild)
++   VALUES(956880,10,8475,'祖阿曼·再临传送门（80级 · 10人英雄）',1.35,1,1,'go_za25_portal',12340);
++   INSERT INTO gameobject(id,map,position_x,position_y,position_z,orientation,rotation2,rotation3,spawntimesecs,animprogress,state,Comment)
++   VALUES(956880,530,6856.5,-7995.5,192.36,1.5707963,0.70710678,0.70710678,120,255,1,'ZA25 portal');
++   INSERT INTO za25_registry VALUES('portal',LAST_INSERT_ID(),956880);
++   INSERT INTO areatrigger_scripts(entry,ScriptName) VALUES(4738,'at_za25_classic_door');
++   -- END ZA25 entrances
++  END IF;
++  IF EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND Difficulty=1) THEN
++   -- The legacy converter pairs the original default schemas. Never guess a
++   -- character database for a renamed or isolated world.
++   IF DATABASE()<>'acore_world' THEN SIGNAL SQLSTATE '45000'
++    SET MESSAGE_TEXT='ZA10 custom world: migrate 25-player saves offline with the paired character schema'; END IF;
++   IF (SELECT COUNT(*) FROM information_schema.tables WHERE engine='InnoDB' AND
++      ((table_schema=DATABASE() AND table_name IN ('creature_template','creature','gameobject','gameobject_template','dungeon_access_template','mapdifficulty_dbc','dungeonencounter_dbc','za25_registry'))
++      OR (table_schema='acore_characters' AND table_name IN ('instance','instance_reset'))))<>10
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 requires transactional world and character tables'; END IF;
++   IF NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND Difficulty=1 AND MaxPlayers=25 AND RaidDuration=604800)
++      OR EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE MapID=568 AND Difficulty IN (1,2) AND ID<>9568)
++      OR (SELECT COUNT(*) FROM dungeon_access_template WHERE map_id=568 AND difficulty IN (1,2))<>1
++      OR NOT EXISTS (SELECT 1 FROM dungeon_access_template a JOIN za25_registry z ON z.kind='access' AND z.id=a.id AND z.source_id=568 WHERE a.map_id=568 AND a.difficulty=1 AND a.min_level=80)
++      OR (SELECT COUNT(*) FROM dungeonencounter_dbc WHERE MapID=568 AND Difficulty IN (1,2))<>6
++      OR (SELECT COUNT(*) FROM dungeonencounter_dbc e JOIN instance_encounters b ON b.entry=e.ID JOIN za25_registry z ON z.source_id=b.creditEntry AND z.kind='npc' WHERE e.MapID=568 AND e.Difficulty=1 AND e.ID BETWEEN 9560 AND 9565 AND e.`Bit`=e.ID-9560)<>6
++      OR NOT EXISTS (SELECT 1 FROM za25_registry z JOIN gameobject g ON z.id=g.guid AND g.id=z.source_id JOIN gameobject_template t ON g.id=t.entry WHERE z.kind='portal' AND t.entry=956880 AND g.map=530 AND t.ScriptName='go_za25_portal')
++      OR EXISTS (SELECT 1 FROM acore_characters.instance WHERE map=568 AND difficulty=2)
++      OR EXISTS (SELECT 1 FROM acore_characters.instance_reset WHERE mapid=568 AND difficulty=2)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Expected installed 25-player portal and unused 10H slot'; END IF;
++   IF (SELECT COUNT(*) FROM za25_registry WHERE kind='npc')<>45
++      OR EXISTS (SELECT 1 FROM creature WHERE map=568 AND spawnMask & 4)
++      OR EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND spawnMask & 4)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 template count or spawn conflict'; END IF;
++   UPDATE creature_template t JOIN za25_registry z ON z.kind='npc' AND t.entry=z.source_id JOIN creature_template d ON d.entry=z.id
++   SET t.difficulty_entry_1=0,t.difficulty_entry_2=z.id
++   WHERE t.difficulty_entry_1=z.id AND t.difficulty_entry_2=0 AND z.id=900000+z.source_id AND d.minlevel>=80;
++   IF ROW_COUNT()<>45 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 NPC ownership changed'; END IF;
++   SELECT COUNT(*) INTO n FROM za25_registry WHERE kind='creature';
++   UPDATE creature c JOIN za25_registry z ON z.kind='creature' AND z.id=c.guid SET c.spawnMask=(c.spawnMask & ~2) | 4
++   WHERE c.map=568 AND (z.source_id & 7)=1 AND c.spawnMask=(z.source_id | 2);
++   IF ROW_COUNT()<>n OR n=0 OR EXISTS (SELECT 1 FROM creature WHERE map=568 AND (spawnMask & 7)<>5 AND (spawnMask & 3)<>0)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 creature spawns changed'; END IF;
++   SELECT COUNT(*) INTO n FROM za25_registry WHERE kind='object';
++   UPDATE gameobject g JOIN za25_registry z ON z.kind='object' AND z.id=g.guid SET g.spawnMask=(g.spawnMask & ~2) | 4
++   WHERE g.map=568 AND (z.source_id & 7)=1 AND g.spawnMask=(z.source_id | 2);
++   IF ROW_COUNT()<>n OR n=0 OR EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND (spawnMask & 7)<>5 AND (spawnMask & 3)<>0)
++   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 object spawns changed'; END IF;
++   UPDATE dungeonencounter_dbc SET Difficulty=2 WHERE MapID=568 AND Difficulty=1 AND ID BETWEEN 9560 AND 9565;
++   UPDATE dungeon_access_template SET difficulty=2 WHERE map_id=568 AND difficulty=1;
++   UPDATE mapdifficulty_dbc SET Difficulty=2,MaxPlayers=10,Difficultystring='RAID_DIFFICULTY_10PLAYER' WHERE ID=9568 AND MapID=568 AND Difficulty=1;
++   UPDATE gameobject_template SET name='祖阿曼·再临传送门（80级 · 10人英雄）' WHERE entry=956880 AND ScriptName='go_za25_portal';
++   UPDATE acore_characters.instance_reset SET difficulty=2 WHERE mapid=568 AND difficulty=1;
++   UPDATE acore_characters.instance SET difficulty=2 WHERE map=568 AND difficulty=1;
++  END IF;
++ END IF;
++ -- Also check previously installed 10H worlds before accepting the baseline.
++ IF NOT (
++  EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND Difficulty=2 AND MaxPlayers=10 AND RaidDuration=604800)
++  AND NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE MapID=568 AND Difficulty IN (1,2) AND ID<>9568)
++  AND EXISTS (SELECT 1 FROM za25_registry z JOIN dungeon_access_template a ON a.id=z.id
++              WHERE z.kind='access' AND z.source_id=568 AND a.map_id=568 AND a.difficulty=2 AND a.min_level=80)
++  AND EXISTS (SELECT 1 FROM za25_registry z JOIN gameobject g ON g.guid=z.id AND g.id=z.source_id
++              JOIN gameobject_template t ON t.entry=g.id WHERE z.kind='portal' AND g.map=530
++              AND t.entry=956880 AND t.ScriptName='go_za25_portal')
++  AND EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738 AND ScriptName='at_za25_classic_door')
++  AND EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
++  AND NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='guide')
++  AND (SELECT COUNT(*) FROM dungeonencounter_dbc e JOIN instance_encounters i ON i.entry=e.ID
++       JOIN za25_registry z ON z.kind='npc' AND z.source_id=i.creditEntry
++       WHERE e.MapID=568 AND e.Difficulty=2 AND e.ID BETWEEN 9560 AND 9565 AND e.`Bit`=e.ID-9560)=6
++  AND (SELECT COUNT(*) FROM za25_registry WHERE kind='npc')=45
++  AND (SELECT COUNT(*) FROM za25_registry z JOIN creature_template a ON a.entry=z.source_id
++       JOIN creature_template b ON b.entry=z.id WHERE z.kind='npc' AND a.difficulty_entry_2=z.id
++       AND z.id=z.source_id+900000 AND b.minlevel>=80)=45
++  AND (SELECT COUNT(*) FROM za25_registry WHERE kind='item')=36
++  AND (SELECT COUNT(*) FROM za25_registry z JOIN item_template i ON i.entry=z.id JOIN item_dbc d ON d.ID=z.id
++       WHERE z.kind='item' AND z.id=z.source_id+900000 AND i.ItemLevel IN (277,284) AND i.RequiredLevel=80
++       AND (i.Flags & 8) AND i.displayid=d.DisplayInfoID AND i.InventoryType=d.InventoryType)=36
++  AND EXISTS (SELECT 1 FROM creature WHERE map=568 AND spawnMask & 4)
++  AND EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND spawnMask & 4)
++  AND (SELECT COUNT(*) FROM gameobject_template WHERE entry BETWEEN 956801 AND 956805 AND Data1=entry)=5
++ ) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 incomplete 10H installation'; END IF;
++ COMMIT;
++END//
++DELIMITER ;
++CALL za10_world_20261229();
++DROP PROCEDURE za10_world_20261229;
 diff --git a/mod-zulaman-reborn.cmake b/mod-zulaman-reborn.cmake
 new file mode 100644
 --- /dev/null
@@ -54,183 +422,12 @@ new file mode 100644
 +endforeach()
 +set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/src/ZA25Entrance.cpp"
 +             APPEND PROPERTY COMPILE_DEFINITIONS ZA25_WITH_PLAYERBOTS)
-diff --git a/sql/install.sql b/sql/install.sql
-new file mode 100644
---- /dev/null
-+++ b/sql/install.sql
-@@ -0,0 +1,166 @@
-+-- MySQL 8.0, world database. Run with the mysql client (without --force), offline.
-+-- The registry also tracks items retained on uninstall.
-+SET NAMES utf8mb4;
-+CREATE TABLE IF NOT EXISTS za25_registry (
-+ kind varchar(12) NOT NULL, id int unsigned NOT NULL, source_id int unsigned NOT NULL,
-+ PRIMARY KEY(kind,id)
-+) ENGINE=InnoDB;
-+DROP PROCEDURE IF EXISTS za25_install_v1;
-+DELIMITER //
-+CREATE PROCEDURE za25_install_v1()
-+BEGIN
-+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-+ START TRANSACTION;
-+ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind<>'item') OR EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 OR (MapID=568 AND Difficulty IN (1,2)))
-+    OR EXISTS (SELECT 1 FROM dungeon_access_template WHERE map_id=568 AND difficulty IN (1,2))
-+    OR EXISTS (SELECT 1 FROM dungeonencounter_dbc WHERE ID BETWEEN 9560 AND 9565 OR (MapID=568 AND Difficulty IN (1,2)))
-+    OR EXISTS (SELECT 1 FROM instance_encounters WHERE entry BETWEEN 9560 AND 9565)
-+    OR EXISTS (SELECT 1 FROM creature_loot_template WHERE Entry BETWEEN 923000 AND 925000)
-+    OR EXISTS (SELECT 1 FROM gameobject_loot_template WHERE Entry BETWEEN 956801 AND 956805)
-+    OR EXISTS (SELECT 1 FROM item_template_locale l WHERE ID BETWEEN 933000 AND 933899 AND NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=l.ID))
-+    OR EXISTS (SELECT 1 FROM creature_template_model WHERE CreatureID BETWEEN 923000 AND 925000)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 already installed or ID range occupied'; END IF;
-+ IF NOT EXISTS (SELECT 1 FROM dungeon_access_template WHERE map_id=568 AND difficulty=0)
-+    OR NOT EXISTS (SELECT 1 FROM creature WHERE map=568 AND spawnMask & 1)
-+    OR NOT EXISTS (SELECT 1 FROM gameobject WHERE map=568 AND spawnMask & 1)
-+    OR (SELECT COUNT(*) FROM item_template WHERE entry IN (33809,49426,49908))<>3
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 missing world data'; END IF;
-+ INSERT INTO mapdifficulty_dbc (ID,MapID,Difficulty,Message_Lang_enUS,RaidDuration,MaxPlayers,Difficultystring)
-+ VALUES(9568,568,2,'',604800,10,'RAID_DIFFICULTY_10PLAYER');
-+ INSERT INTO dungeon_access_template(map_id,difficulty,min_level,max_level,min_avg_item_level,comment)
-+ VALUES(568,2,80,0,0,'ZA25 Reborn');
-+ INSERT INTO za25_registry VALUES('access',LAST_INSERT_ID(),568);
-+
-+ -- BEGIN ZA25 entrances
-+ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal')
-+    OR EXISTS (SELECT 1 FROM gameobject_template WHERE entry=956880)
-+    OR EXISTS (SELECT 1 FROM gameobject_template_addon WHERE entry=956880)
-+    OR EXISTS (SELECT 1 FROM gameobject WHERE id=956880)
-+    OR EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 portal ID or original entrance script already occupied'; END IF;
-+ IF NOT EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing original Zul Aman entrance 4738'; END IF;
-+ -- Use the existing Caverns of Time portal appearance only. No native teleport spell.
-+ INSERT INTO gameobject_template(entry,type,displayId,name,size,Data17,Data18,ScriptName,VerifiedBuild)
-+ VALUES(956880,10,8475,'祖阿曼·再临传送门（80级 · 10人英雄）',1.35,1,1,'go_za25_portal',12340);
-+ INSERT INTO gameobject(id,map,position_x,position_y,position_z,orientation,rotation2,rotation3,spawntimesecs,animprogress,state,Comment)
-+ VALUES(956880,530,6856.5,-7995.5,192.36,1.5707963,0.70710678,0.70710678,120,255,1,'ZA25 portal');
-+ INSERT INTO za25_registry VALUES('portal',LAST_INSERT_ID(),956880);
-+ INSERT INTO areatrigger_scripts(entry,ScriptName) VALUES(4738,'at_za25_classic_door');
-+ -- END ZA25 entrances
-+
-+ -- Order and completion bits match the original map's 778..783 encounters.
-+ CREATE TEMPORARY TABLE za25_profile (npc INT PRIMARY KEY, lvl INT, hp INT, dmg FLOAT, encounter INT NULL);
-+ INSERT INTO za25_profile VALUES
-+ (23574,83,20000000,74,0),(23576,83,18000000,78,1),(23578,83,23000000,76,2),
-+ (23577,83,18800000,74,3),(24239,83,28000000,75,4),(23863,83,38000000,86,5),
-+ (24144,83,3000000,53,NULL),(24143,83,3000000,47,NULL),(24224,82,170000,1,NULL),
-+ (24858,81,115000,5,NULL),(23818,81,380000,5,NULL),(23598,80,100000,4,NULL),
-+ (24159,80,42000,4,NULL),(24225,81,165000,13,NULL),
-+ (24240,82,1250000,12,NULL),(24241,82,1600000,22,NULL),(24242,82,1350000,16,NULL),
-+ (24243,82,1500000,18,NULL),(24244,82,1200000,4,NULL),(24245,82,1450000,15,NULL),
-+ (24246,82,1350000,19,NULL),(24247,82,1550000,20,NULL),
-+ (23542,81,260000,14,NULL),(23580,82,900000,30,NULL),(23581,82,230000,10,NULL),
-+ (23582,81,280000,17,NULL),(23584,82,530000,25,NULL),(23586,80,50000,5,NULL),
-+ (23596,82,220000,12,NULL),(23597,82,1200000,26,NULL),(23774,81,330000,17,NULL),
-+ (23834,80,180000,14,NULL),(23889,80,42000,5,NULL),(24043,80,180000,11,NULL),
-+ (24047,80,50000,6,NULL),(24059,81,320000,16,NULL),(24064,80,38000,4,NULL),
-+ (24065,81,280000,14,NULL),(24138,80,175000,11,NULL),(24175,81,190000,9,NULL),
-+ (24179,82,245000,12,NULL),(24180,82,480000,22,NULL),(24374,82,650000,28,NULL),
-+ (24530,81,290000,15,NULL),(24549,82,840000,19,NULL);
-+ IF EXISTS (SELECT 1 FROM za25_profile p LEFT JOIN creature_template t ON t.entry=p.npc
-+            WHERE t.entry IS NULL OR t.difficulty_entry_2<>0 OR NOT EXISTS (SELECT 1 FROM creature_template_model m WHERE m.CreatureID=p.npc))
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC missing or already has difficulty 2'; END IF;
-+ -- Updated worlds store alternative entries in creature_multispawn. Check both sources.
-+ IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
-+  IF EXISTS (SELECT 1 FROM creature c JOIN za25_profile p ON p.npc=c.id WHERE c.map<>568)
-+  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC shared outside map 568'; END IF;
-+  IF EXISTS (SELECT 1 FROM creature_multispawn m JOIN creature c ON c.guid=m.spawnId JOIN za25_profile p ON p.npc=m.entry WHERE c.map<>568)
-+  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 alternative NPC shared outside map 568'; END IF;
-+ ELSEIF EXISTS (SELECT 1 FROM creature c JOIN za25_profile p ON p.npc IN (c.id1,c.id2,c.id3) WHERE c.map<>568)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 NPC shared outside map 568'; END IF;
-+ INSERT INTO dungeonencounter_dbc(ID,MapID,Difficulty,OrderIndex,`Bit`,Name_Lang_enUS)
-+ SELECT 9560+encounter,568,2,1000*encounter,encounter,t.name FROM za25_profile p JOIN creature_template t ON t.entry=p.npc WHERE encounter IS NOT NULL;
-+ INSERT INTO instance_encounters(entry,creditType,creditEntry,lastEncounterDungeon,comment)
-+ SELECT 9560+encounter,0,npc,0,CONCAT('ZA25 ',t.name) FROM za25_profile p JOIN creature_template t ON t.entry=p.npc WHERE encounter IS NOT NULL;
-+
-+ -- Copy entire rows, retaining immunities and flags. AI is resolved by original entry.
-+ CREATE TEMPORARY TABLE za25_creatures LIKE creature_template;
-+ INSERT INTO za25_creatures SELECT t.* FROM creature_template t JOIN za25_profile p ON p.npc=t.entry;
-+ UPDATE za25_creatures t JOIN za25_profile p ON t.entry=p.npc
-+ JOIN creature_classlevelstats s ON s.level=p.lvl AND s.class=t.unit_class
-+ SET t.entry=900000+p.npc,t.minlevel=p.lvl,t.maxlevel=p.lvl,t.exp=2,
-+     t.difficulty_entry_1=0,t.difficulty_entry_2=0,t.difficulty_entry_3=0,t.AIName='',t.ScriptName='',
-+     t.HealthModifier=p.hp/s.basehp2,t.ManaModifier=GREATEST(t.ManaModifier,2),t.ArmorModifier=1,
-+     t.DamageModifier=p.dmg,t.BaseAttackTime=2000,t.lootid=IF(p.encounter IS NULL,0,900000+p.npc),
-+     t.mingold=IF(p.encounter IS NULL,0,300000),t.maxgold=IF(p.encounter IS NULL,0,450000);
-+ INSERT INTO creature_template SELECT * FROM za25_creatures;
-+ INSERT INTO creature_template_model SELECT 900000+m.CreatureID,m.Idx,m.CreatureDisplayID,m.DisplayScale,m.Probability,m.VerifiedBuild
-+ FROM creature_template_model m JOIN za25_profile p ON m.CreatureID=p.npc;
-+ UPDATE creature_template t JOIN za25_profile p ON p.npc=t.entry SET t.difficulty_entry_2=900000+p.npc;
-+ INSERT INTO za25_registry SELECT 'npc',900000+npc,npc FROM za25_profile;
-+ INSERT INTO za25_registry SELECT 'creature',guid,spawnMask FROM creature WHERE map=568 AND spawnMask & 1 AND NOT (spawnMask & 4);
-+ INSERT INTO za25_registry SELECT 'object',guid,spawnMask FROM gameobject WHERE map=568 AND spawnMask & 1 AND NOT (spawnMask & 4);
-+ UPDATE creature SET spawnMask=spawnMask | 4 WHERE map=568 AND spawnMask & 1;
-+ UPDATE gameobject SET spawnMask=spawnMask | 4 WHERE map=568 AND spawnMask & 1;
-+
-+ -- Matching weapon/armor class, subclass and slot. Copy WotLK procs, sockets, DPS and budgets.
-+ CREATE TEMPORARY TABLE za25_gear (boss INT, art INT PRIMARY KEY, budget INT UNIQUE, rollgroup INT, legacy INT UNIQUE);
-+ INSERT INTO za25_gear VALUES
-+ (23576,33191,50625,1,49907),(23576,33327,50701,1,50060),(23576,33203,50629,2,50418),(23576,33285,50686,2,50032),(23576,33206,50673,3,50022),(23576,33211,50707,3,50067),
-+ (23574,33214,50672,1,50412),(23574,33283,50685,1,50028),(23574,33215,50606,2,49951),(23574,33286,50626,2,50202),(23574,33281,50700,3,50061),(23574,33293,50664,3,50008),
-+ (23578,33326,50729,1,50065),(23578,33332,50616,1,49976),(23578,33328,50689,2,50038),(23578,33329,50656,2,50001),(23578,33354,50608,3,49968),(23578,33357,50699,3,50062),
-+ (23577,33297,50647,1,49989),(23577,33533,50645,1,49988),(23577,33299,50674,2,50020),(23577,33300,50715,2,50171),(23577,33303,50639,3,49906),(23577,33317,50717,3,50172),
-+ (24239,33828,50366,1,50359),(24239,33829,50348,1,50353),(24239,33453,50661,2,50006),(24239,33421,50640,2,49986),(24239,33465,50695,3,50040),(24239,33389,50676,3,50016),
-+ (23863,33467,50732,1,50427),(23863,33468,50734,1,50428),(23863,33476,50737,2,50012),(23863,33493,50736,2,50426),(23863,33478,50730,3,50070),(23863,33494,50731,4,50429);
-+ IF EXISTS (SELECT 1 FROM za25_gear g LEFT JOIN item_template a ON a.entry=g.art LEFT JOIN item_template b ON b.entry=g.budget
-+            WHERE a.entry IS NULL OR b.entry IS NULL OR a.class<>b.class OR a.subclass<>b.subclass OR a.InventoryType<>b.InventoryType
-+               OR b.ItemLevel<>IF(g.boss=23863,284,277) OR b.RequiredLevel<>80 OR (b.Flags & 8)=0
-+               OR (g.art=33828 AND (b.spellid_1<>71642 OR b.spelltrigger_1<>1))
-+               OR (g.art=33829 AND (b.spellid_1<>71645 OR b.spelltrigger_1<>1)))
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item budget mismatch'; END IF;
-+ IF EXISTS (SELECT 1 FROM za25_gear g JOIN item_dbc d ON d.ID=900000+g.art
-+            LEFT JOIN za25_registry z ON z.kind='item' AND z.id=d.ID WHERE z.id IS NULL)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item_dbc ID occupied'; END IF;
-+ IF EXISTS (SELECT 1 FROM za25_registry z LEFT JOIN item_template i ON i.entry=z.id
-+            LEFT JOIN item_dbc d ON d.ID=z.id
-+            LEFT JOIN za25_gear g ON g.art=z.source_id LEFT JOIN item_template_locale l ON l.ID=z.id AND l.locale='zhCN'
-+            WHERE z.kind='item' AND (g.art IS NULL OR i.entry IS NULL OR l.ID IS NULL OR z.id<>900000+g.art
-+              OR i.ItemLevel<>IF(g.boss=23863,284,277) OR i.RequiredLevel<>80 OR (i.Flags & 8)=0
-+              OR d.ID IS NULL OR d.DisplayInfoID<>i.displayid OR d.InventoryType<>i.InventoryType
-+              OR d.ClassID<>i.class OR d.SubclassID<>i.subclass OR d.Material<>i.Material
-+              OR d.Sound_Override_Subclassid<>i.SoundOverrideSubclass OR d.SheatheType<>i.sheath))
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 retained item data inconsistent'; END IF;
-+ CREATE TEMPORARY TABLE za25_items LIKE item_template;
-+ INSERT INTO za25_items SELECT b.* FROM item_template b JOIN za25_gear g ON g.budget=b.entry;
-+ UPDATE za25_items b JOIN za25_gear g ON g.budget=b.entry JOIN item_template a ON a.entry=g.art
-+ SET b.entry=900000+g.art,b.name=CONCAT(a.name,' Reborn'),b.displayid=a.displayid,b.bonding=1,b.description='Zul''Aman Reborn';
-+ INSERT INTO item_template SELECT b.* FROM za25_items b LEFT JOIN za25_registry z ON z.id=b.entry AND z.kind='item' WHERE z.id IS NULL;
-+ INSERT INTO item_dbc(ID,ClassID,SubclassID,Sound_Override_Subclassid,Material,DisplayInfoID,InventoryType,SheatheType)
-+ SELECT b.entry,b.class,b.subclass,b.SoundOverrideSubclass,b.Material,b.displayid,b.InventoryType,b.sheath
-+ FROM za25_items b LEFT JOIN za25_registry z ON z.id=b.entry AND z.kind='item' WHERE z.id IS NULL;
-+ INSERT INTO item_template_locale(ID,locale,Name,Description,VerifiedBuild)
-+ SELECT 900000+g.art,'zhCN',CONCAT(COALESCE(NULLIF(l.Name,''),a.name),'·再临'),'祖阿曼·再临',12340
-+ FROM za25_gear g JOIN item_template a ON a.entry=g.art LEFT JOIN item_template_locale l ON l.ID=g.art AND l.locale='zhCN' WHERE NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=900000+g.art);
-+ INSERT INTO za25_registry SELECT 'item',900000+art,art FROM za25_gear g WHERE NOT EXISTS (SELECT 1 FROM za25_registry z WHERE z.kind='item' AND z.id=900000+g.art);
-+ INSERT INTO creature_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
-+ SELECT 900000+boss,900000+art,0,rollgroup,1,1,'ZA25' FROM za25_gear;
-+ INSERT INTO creature_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
-+ SELECT 900000+npc,49426,100,0,2,2,'ZA25' FROM za25_profile WHERE encounter IS NOT NULL;
-+
-+ -- A separate chest per reward tier. The fifth template is the no-mount fourth tier.
-+ INSERT INTO gameobject_template(entry,type,displayId,name,size,Data0,Data1,Data3,Data11,Data15)
-+ SELECT 956800+t.n,3,a.displayId,CONCAT('Amani Cache ',LEAST(t.n,4)),a.size,57,956800+t.n,1,1,1
-+ FROM gameobject_template a CROSS JOIN (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5) t WHERE a.entry=187021;
-+ IF ROW_COUNT()<>5 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing rescue chest'; END IF;
-+ INSERT INTO gameobject_template_addon(entry,mingold,maxgold) VALUES (956801,150000,200000);
-+ INSERT INTO gameobject_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment) VALUES
-+ (956801,49426,100,0,1,1,'ZA25'),(956802,49908,100,0,2,2,'ZA25'),(956804,33809,100,0,1,1,'ZA25');
-+ INSERT INTO gameobject_loot_template(Entry,Item,Chance,GroupId,MinCount,MaxCount,Comment)
-+ SELECT t.id,900000+g.art,0,1,1,1,'ZA25' FROM za25_gear g CROSS JOIN (SELECT 956803 id UNION ALL SELECT 956804 UNION ALL SELECT 956805) t WHERE g.boss<>23863;
-+ DROP TEMPORARY TABLE za25_items,za25_gear,za25_creatures,za25_profile;
-+ COMMIT;
-+END//
-+DELIMITER ;
-+CALL za25_install_v1();
-+DROP PROCEDURE za25_install_v1;
 diff --git a/sql/uninstall.sql b/sql/uninstall.sql
 new file mode 100644
 --- /dev/null
 +++ b/sql/uninstall.sql
-@@ -0,0 +1,58 @@
-+-- Run offline. Retain earned equipment by default. For an unused test realm only,
+@@ -0,0 +1,59 @@
++-- Disable Reborn and run offline. Retain earned equipment by default. For an unused test realm only,
 +-- SET @za25_purge_items=1; in this session before sourcing this file.
 +DROP PROCEDURE IF EXISTS za25_uninstall_v1;
 +DELIMITER //
@@ -283,6 +480,7 @@ new file mode 100644
 +DELETE d FROM item_dbc d JOIN za25_registry z ON z.kind='item' AND z.id=d.ID WHERE @za25_purge_items=1;
 +DELETE i FROM item_template i JOIN za25_registry z ON z.kind='item' AND z.id=i.entry WHERE @za25_purge_items=1;
 +DELETE FROM za25_registry WHERE kind<>'item' OR @za25_purge_items=1;
++DELETE FROM updates WHERE state='MODULE' AND name='2026_12_29_00_zulaman_reborn.sql';
 +COMMIT;
 +END//
 +DELIMITER ;
@@ -295,7 +493,7 @@ new file mode 100644
 @@ -0,0 +1,54 @@
 +-- MySQL 8, World stopped. Select the world DB. The paired character schema
 +-- below is acore_characters. For a different deployment replace all such references.
-+-- This one-time migration moves the old saves to 10H. The startup option controls reset.
++-- Only for a custom schema pair with the old portal. Preserves saves and reset times.
 +SET NAMES utf8mb4;
 +DROP PROCEDURE IF EXISTS za25_upgrade_10h;
 +DELIMITER //
@@ -347,148 +545,6 @@ new file mode 100644
 +DELIMITER ;
 +CALL za25_upgrade_10h();
 +DROP PROCEDURE za25_upgrade_10h;
-diff --git a/sql/upgrade_entrances.sql b/sql/upgrade_entrances.sql
-new file mode 100644
---- /dev/null
-+++ b/sql/upgrade_entrances.sql
-@@ -0,0 +1,54 @@
-+-- Upgrade either earlier ZA25 release in the world database while offline.
-+SET NAMES utf8mb4;
-+DROP PROCEDURE IF EXISTS za25_add_portal;
-+DELIMITER //
-+CREATE PROCEDURE za25_add_portal()
-+BEGIN
-+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
-+ START TRANSACTION;
-+ IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='access' AND source_id=568)
-+    OR NOT EXISTS (SELECT 1 FROM mapdifficulty_dbc WHERE ID=9568 AND MapID=568 AND ((Difficulty=1 AND MaxPlayers=25) OR (Difficulty=2 AND MaxPlayers=10)))
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 must be installed before adding the portal'; END IF;
-+ -- Retire only the recorded outdoor guides. Abort on changed or shared templates.
-+ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='guide') THEN
-+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='creature' AND column_name='id') THEN
-+   IF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
-+      OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id=z.source_id
-+          JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530
-+          AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
-+      OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id=c.id WHERE c.guid<>z.id)
-+      OR EXISTS (SELECT 1 FROM creature_multispawn m JOIN za25_registry z ON z.kind='guide' AND (m.spawnId=z.id OR m.entry=z.source_id))
-+   THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
-+  ELSEIF (SELECT COUNT(*) FROM za25_registry WHERE kind='guide')<>2
-+     OR (SELECT COUNT(DISTINCT z.source_id) FROM za25_registry z JOIN creature c ON c.guid=z.id AND c.id1=z.source_id
-+         JOIN creature_template t ON t.entry=z.source_id WHERE z.kind='guide' AND c.map=530 AND c.id2=0 AND c.id3=0
-+         AND t.entry IN (956870,956880) AND t.ScriptName='npc_za25_entrance')<>2
-+     OR EXISTS (SELECT 1 FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.source_id IN (c.id1,c.id2,c.id3) WHERE c.guid<>z.id)
-+  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 guide ownership changed; no changes made'; END IF;
-+  DELETE c FROM creature c JOIN za25_registry z ON z.kind='guide' AND z.id=c.guid WHERE c.map=530;
-+  DELETE m FROM creature_template_model m JOIN za25_registry z ON z.kind='guide' AND z.source_id=m.CreatureID;
-+  DELETE t FROM creature_template t JOIN za25_registry z ON z.kind='guide' AND z.source_id=t.entry;
-+  DELETE FROM za25_registry WHERE kind='guide';
-+ END IF;
-+ -- BEGIN ZA25 entrances
-+ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='portal')
-+    OR EXISTS (SELECT 1 FROM gameobject_template WHERE entry=956880)
-+    OR EXISTS (SELECT 1 FROM gameobject_template_addon WHERE entry=956880)
-+    OR EXISTS (SELECT 1 FROM gameobject WHERE id=956880)
-+    OR EXISTS (SELECT 1 FROM areatrigger_scripts WHERE entry=4738)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 portal ID or original entrance script already occupied'; END IF;
-+ IF NOT EXISTS (SELECT 1 FROM areatrigger_teleport WHERE ID=4738 AND target_map=568)
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing original Zul Aman entrance 4738'; END IF;
-+ -- Use the existing Caverns of Time portal appearance only. No native teleport spell.
-+ INSERT INTO gameobject_template(entry,type,displayId,name,size,Data17,Data18,ScriptName,VerifiedBuild)
-+ VALUES(956880,10,8475,'祖阿曼·再临传送门（80级 · 10人英雄）',1.35,1,1,'go_za25_portal',12340);
-+ INSERT INTO gameobject(id,map,position_x,position_y,position_z,orientation,rotation2,rotation3,spawntimesecs,animprogress,state,Comment)
-+ VALUES(956880,530,6856.5,-7995.5,192.36,1.5707963,0.70710678,0.70710678,120,255,1,'ZA25 portal');
-+ INSERT INTO za25_registry VALUES('portal',LAST_INSERT_ID(),956880);
-+ INSERT INTO areatrigger_scripts(entry,ScriptName) VALUES(4738,'at_za25_classic_door');
-+ -- END ZA25 entrances
-+ COMMIT;
-+END//
-+DELIMITER ;
-+CALL za25_add_portal();
-+DROP PROCEDURE za25_add_portal;
-diff --git a/sql/upgrade_heroic.sql b/sql/upgrade_heroic.sql
-new file mode 100644
---- /dev/null
-+++ b/sql/upgrade_heroic.sql
-@@ -0,0 +1,78 @@
-+-- Offline, MySQL 8 world database. Also supports retained items after uninstall.
-+-- Only the 36 registered normal templates may be upgraded. A second run fails closed.
-+SET NAMES utf8mb4;
-+DROP PROCEDURE IF EXISTS za25_upgrade_heroic;
-+DELIMITER //
-+CREATE PROCEDURE za25_upgrade_heroic()
-+BEGIN
-+ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; DROP TEMPORARY TABLE IF EXISTS za25_gear; RESIGNAL; END;
-+ START TRANSACTION;
-+ IF (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()
-+     AND table_name IN ('item_template','item_dbc','za25_registry') AND engine='InnoDB')<>3
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 transactional tables required'; END IF;
-+ CREATE TEMPORARY TABLE za25_gear (boss INT, art INT PRIMARY KEY, budget INT UNIQUE, rollgroup INT, legacy INT UNIQUE);
-+ INSERT INTO za25_gear VALUES
-+ (23576,33191,50625,1,49907),(23576,33327,50701,1,50060),(23576,33203,50629,2,50418),(23576,33285,50686,2,50032),(23576,33206,50673,3,50022),(23576,33211,50707,3,50067),
-+ (23574,33214,50672,1,50412),(23574,33283,50685,1,50028),(23574,33215,50606,2,49951),(23574,33286,50626,2,50202),(23574,33281,50700,3,50061),(23574,33293,50664,3,50008),
-+ (23578,33326,50729,1,50065),(23578,33332,50616,1,49976),(23578,33328,50689,2,50038),(23578,33329,50656,2,50001),(23578,33354,50608,3,49968),(23578,33357,50699,3,50062),
-+ (23577,33297,50647,1,49989),(23577,33533,50645,1,49988),(23577,33299,50674,2,50020),(23577,33300,50715,2,50171),(23577,33303,50639,3,49906),(23577,33317,50717,3,50172),
-+ (24239,33828,50366,1,50359),(24239,33829,50348,1,50353),(24239,33453,50661,2,50006),(24239,33421,50640,2,49986),(24239,33465,50695,3,50040),(24239,33389,50676,3,50016),
-+ (23863,33467,50732,1,50427),(23863,33468,50734,1,50428),(23863,33476,50737,2,50012),(23863,33493,50736,2,50426),(23863,33478,50730,3,50070),(23863,33494,50731,4,50429);
-+ IF EXISTS (SELECT 1 FROM za25_gear g LEFT JOIN item_template a ON a.entry=g.art LEFT JOIN item_template b ON b.entry=g.budget
-+            WHERE a.entry IS NULL OR b.entry IS NULL OR a.class<>b.class OR a.subclass<>b.subclass OR a.InventoryType<>b.InventoryType
-+               OR b.ItemLevel<>IF(g.boss=23863,284,277) OR b.RequiredLevel<>80 OR (b.Flags & 8)=0
-+               OR (g.art=33828 AND (b.spellid_1<>71642 OR b.spelltrigger_1<>1))
-+               OR (g.art=33829 AND (b.spellid_1<>71645 OR b.spelltrigger_1<>1)))
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 item budget mismatch'; END IF;
-+ IF (SELECT COUNT(*) FROM za25_registry WHERE kind='item')<>36 OR
-+    (SELECT COUNT(*) FROM za25_gear g
-+     JOIN za25_registry z ON z.kind='item' AND z.source_id=g.art AND z.id=900000+g.art
-+     JOIN item_template a ON a.entry=g.art JOIN item_template i ON i.entry=z.id
-+     JOIN item_template p ON p.entry=g.legacy JOIN item_template b ON b.entry=g.budget
-+     JOIN item_template_locale l ON l.ID=z.id AND l.locale='zhCN'
-+     JOIN item_dbc d ON d.ID=z.id
-+     WHERE i.name=CONCAT(a.name,' Reborn') AND i.description='Zul''Aman Reborn' AND i.displayid=a.displayid
-+       AND i.ItemLevel=IF(g.boss=23863,271,264) AND i.RequiredLevel=80 AND i.bonding=1
-+       AND i.class=b.class AND i.subclass=b.subclass AND i.InventoryType=b.InventoryType
-+       AND i.Material=b.Material AND i.SoundOverrideSubclass=b.SoundOverrideSubclass
-+       AND d.ClassID=i.class AND d.SubclassID=i.subclass AND d.Material=i.Material AND d.DisplayInfoID=i.displayid
-+       AND d.Sound_Override_Subclassid=i.SoundOverrideSubclass AND d.InventoryType=i.InventoryType AND d.SheatheType=i.sheath
-+       AND (i.Flags<=>p.Flags AND i.BuyPrice<=>p.BuyPrice AND i.SellPrice<=>p.SellPrice
-+         AND i.ItemLevel<=>p.ItemLevel AND i.maxcount<=>p.maxcount AND i.armor<=>p.armor
-+         AND i.block<=>p.block AND i.sheath<=>p.sheath AND i.socketBonus<=>p.socketBonus
-+         AND i.ItemLimitCategory<=>p.ItemLimitCategory AND i.stat_type1<=>p.stat_type1 AND i.stat_value1<=>p.stat_value1
-+         AND i.stat_type2<=>p.stat_type2 AND i.stat_value2<=>p.stat_value2 AND i.stat_type3<=>p.stat_type3
-+         AND i.stat_value3<=>p.stat_value3 AND i.stat_type4<=>p.stat_type4 AND i.stat_value4<=>p.stat_value4
-+         AND i.stat_type5<=>p.stat_type5 AND i.stat_value5<=>p.stat_value5 AND i.stat_type6<=>p.stat_type6
-+         AND i.stat_value6<=>p.stat_value6 AND i.stat_type7<=>p.stat_type7 AND i.stat_value7<=>p.stat_value7
-+         AND i.stat_type8<=>p.stat_type8 AND i.stat_value8<=>p.stat_value8 AND i.stat_type9<=>p.stat_type9
-+         AND i.stat_value9<=>p.stat_value9 AND i.stat_type10<=>p.stat_type10 AND i.stat_value10<=>p.stat_value10
-+         AND i.dmg_min1<=>p.dmg_min1 AND i.dmg_max1<=>p.dmg_max1 AND i.spellid_1<=>p.spellid_1
-+         AND i.socketColor_1<=>p.socketColor_1 AND i.socketColor_2<=>p.socketColor_2 AND i.socketColor_3<=>p.socketColor_3))<>36
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 expected 36 intact normal items, check ownership or prior upgrade'; END IF;
-+ UPDATE item_template i JOIN za25_gear g ON i.entry=900000+g.art
-+ JOIN item_template b ON b.entry=g.budget JOIN za25_registry z ON z.kind='item' AND z.id=i.entry AND z.source_id=g.art
-+ SET i.Flags=b.Flags, i.BuyPrice=b.BuyPrice, i.SellPrice=b.SellPrice,
-+     i.ItemLevel=b.ItemLevel, i.maxcount=b.maxcount, i.armor=b.armor,
-+     i.block=b.block, i.sheath=b.sheath, i.socketBonus=b.socketBonus,
-+     i.ItemLimitCategory=b.ItemLimitCategory, i.stat_type1=b.stat_type1, i.stat_value1=b.stat_value1,
-+     i.stat_type2=b.stat_type2, i.stat_value2=b.stat_value2, i.stat_type3=b.stat_type3,
-+     i.stat_value3=b.stat_value3, i.stat_type4=b.stat_type4, i.stat_value4=b.stat_value4,
-+     i.stat_type5=b.stat_type5, i.stat_value5=b.stat_value5, i.stat_type6=b.stat_type6,
-+     i.stat_value6=b.stat_value6, i.stat_type7=b.stat_type7, i.stat_value7=b.stat_value7,
-+     i.stat_type8=b.stat_type8, i.stat_value8=b.stat_value8, i.stat_type9=b.stat_type9,
-+     i.stat_value9=b.stat_value9, i.stat_type10=b.stat_type10, i.stat_value10=b.stat_value10,
-+     i.dmg_min1=b.dmg_min1, i.dmg_max1=b.dmg_max1, i.spellid_1=b.spellid_1,
-+     i.socketColor_1=b.socketColor_1, i.socketColor_2=b.socketColor_2, i.socketColor_3=b.socketColor_3;
-+ IF ROW_COUNT()<>36 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 incomplete upgrade'; END IF;
-+ UPDATE item_dbc d JOIN za25_gear g ON d.ID=900000+g.art JOIN item_template i ON i.entry=d.ID
-+ SET d.SheatheType=i.sheath WHERE d.SheatheType<>i.sheath;
-+ IF (SELECT COUNT(*) FROM za25_gear g JOIN item_template i ON i.entry=900000+g.art JOIN item_dbc d ON d.ID=i.entry
-+     WHERE i.ItemLevel=IF(g.boss=23863,284,277) AND i.Flags & 8 AND d.SheatheType=i.sheath)<>36
-+ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA25 heroic verification failed'; END IF;
-+ DROP TEMPORARY TABLE za25_gear;
-+ COMMIT;
-+END//
-+DELIMITER ;
-+CALL za25_upgrade_heroic();
-+DROP PROCEDURE za25_upgrade_heroic;
 diff --git a/src/ZA10Nalorakk.inc b/src/ZA10Nalorakk.inc
 new file mode 100644
 --- /dev/null
@@ -1713,13 +1769,14 @@ diff --git a/src/ZulAmanReborn.cpp b/src/ZulAmanReborn.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/ZulAmanReborn.cpp
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,338 @@
 +#include "ZA25.h"
 +#include "AllCreatureScript.h"
 +#include "Config.h"
 +#include "Creature.h"
 +#include "ZA10Pressure.h"
 +#include "DBCStores.h"
++#include "DatabaseEnv.h"
 +#include "DatabaseScript.h"
 +#include "Log.h"
 +#include "Player.h"
@@ -1753,7 +1810,18 @@ new file mode 100644
 +            return std::isfinite(value) ? std::clamp(value, 0.1f, 5.f) : fallback;
 +        };
 +        auto hp = [&](char const* key, uint32 value) { return std::clamp(read(key, value), 100000u, 100000000u); };
-+        cfg.enabled = read("Enable", true);
++        cfg.enabled = read("Enable", false);
++        // DatabaseLoader has already processed MODULE updates. Never install or
++        // change data from a runtime callback, including on configuration reload.
++        if (cfg.enabled && !WorldDatabase.Query(
++            "SELECT 1 FROM mapdifficulty_dbc m JOIN dungeon_access_template a ON a.map_id=m.MapID AND a.difficulty=m.Difficulty "
++            "JOIN gameobject g ON g.id=956880 AND g.map=530 JOIN gameobject_template t ON t.entry=g.id "
++            "WHERE m.ID=9568 AND m.MapID=568 AND m.Difficulty=2 AND m.MaxPlayers=10 AND a.min_level=80 "
++            "AND t.ScriptName='go_za25_portal' LIMIT 1"))
++        {
++            LOG_ERROR("server.loading", "ZA10: 10H data or portal missing. Check SourceDirectory, MySQLExecutable and Updates.EnableDatabases (World bit 4). Reborn disabled.");
++            cfg.enabled = false;
++        }
 +        cfg.timed = read("TimedRun.Enable", true);
 +        cfg.bear = read("WarBear.Enable", true);
 +        cfg.minutes = std::clamp(read("TimedRun.InitialMinutes", 25u), 1u, 180u);
