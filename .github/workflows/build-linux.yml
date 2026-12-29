@@ -1,177 +1,174 @@
 name: build-linux
+run-name: 正式服 · Ubuntu 24.04 x86_64 · ${{ inputs.patches || 'all' }} · ${{ github.event_name }}
 
-# A Linux build of the same sources and patches, for measuring malloc on this patch set; it is not installed
-# anywhere. arm64 so it runs natively in a local container. Built against Ubuntu 24.04's packages (glibc 2.39), the
-# image it runs in, so nothing is bundled.
 on:
   push:
-    branches: [linux-build]
+    branches: [main]
+  schedule:
+    - cron: '27 19 * * *' # 03:27 Asia/Shanghai
   workflow_dispatch:
     inputs:
-      core_ref:
-        description: 'mod-playerbots/azerothcore-wotlk ref'
-        default: 'Playerbot'
-      module_ref:
-        description: 'mod-playerbots/mod-playerbots ref'
-        default: 'master'
-      bridge_ref:
-        description: 'Aldori15/mod-questie-bridge ref'
-        default: 'main'
+      patches:
+        description: 'all publishes Latest, server-only omits CI optimizations and publishes a prerelease'
+        type: choice
+        options: [all, server-only]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playbot-linux-${{ github.ref }}-${{ inputs.patches || 'all' }}
+  cancel-in-progress: false
+
+env:
+  CORE_REPO: mod-playerbots/azerothcore-wotlk
+  PATCH_SET: ${{ inputs.patches || 'all' }}
 
 jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      core: ${{ steps.revision.outputs.core }}
+      modules: ${{ steps.revision.outputs.modules }}
+      key: ${{ steps.revision.outputs.key }}
+      build: ${{ steps.revision.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci
+          persist-credentials: false
+      - name: Resolve Playerbot and all module revisions
+        id: revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/scripts/resolve-playbot.sh
+
   build:
-    runs-on: ubuntu-24.04-arm
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     env:
-      PREFIX: /opt/azerothcore-pb
-      CORE_REF: ${{ inputs.core_ref || 'Playerbot' }}
-      MODULE_REF: ${{ inputs.module_ref || 'master' }}
-      BRIDGE_REF: ${{ inputs.bridge_ref || 'main' }}
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: 'true'
-
+      PREFIX: /opt/azerothcore
     steps:
-      - name: Checkout CI repo
-        uses: actions/checkout@v7
+      - name: Checkout CI at the triggering revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ci
-
-      - name: Checkout core
-        uses: actions/checkout@v7
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Checkout Playerbot at the resolved revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: mod-playerbots/azerothcore-wotlk
-          ref: ${{ env.CORE_REF }}
+          repository: ${{ env.CORE_REPO }}
+          ref: ${{ needs.resolve.outputs.core }}
           path: src
-
-      - name: Checkout playerbots module
-        uses: actions/checkout@v7
-        with:
-          repository: mod-playerbots/mod-playerbots
-          ref: ${{ env.MODULE_REF }}
-          path: src/modules/mod-playerbots
-
-      - name: Checkout questie bridge module
-        uses: actions/checkout@v7
-        with:
-          repository: Aldori15/mod-questie-bridge
-          ref: ${{ env.BRIDGE_REF }}
-          path: src/modules/mod-questie-bridge
-
-      - name: Apply patches
+          persist-credentials: false
+      - name: Apply source and flower core patches in order
+        run: bash ci/scripts/apply-playbot.sh src "$PATCH_SET" > patches.sha256
+      - name: Fetch pinned modules and apply their patches
+        env:
+          MODULES_LOCK: ${{ needs.resolve.outputs.modules }}
         run: |
-          for p in "$GITHUB_WORKSPACE"/ci/patches/*.patch; do
-            echo "== $p"
-            git -C src apply --verbose "$p"
-          done
-          for p in "$GITHUB_WORKSPACE"/ci/patches/module/*.patch; do
-            echo "== $p"
-            git -C src/modules/mod-playerbots apply --verbose "$p"
-          done
-          bash "$GITHUB_WORKSPACE"/ci/scripts/check-0045.sh src
-
-      # The bundled jemalloc is built without statistics. They only count; where blocks go is unchanged, so this
-      # build measures the allocator a default Linux build uses.
-      - name: Turn on jemalloc statistics
-        run: |
-          f=src/deps/jemalloc/jemalloc_internal_defs.h.in.cmake
-          test "$(grep -cx '/\* #undef JEMALLOC_STATS \*/' "$f")" = 1
-          sed -i 's|^/\* #undef JEMALLOC_STATS \*/$|#define JEMALLOC_STATS|' "$f"
-          grep -cx '#define JEMALLOC_STATS' "$f"
-
+          printf '%s\n' "$MODULES_LOCK" > modules.lock
+          bash ci/scripts/checkout-playbot-modules.sh
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq cmake ninja-build clang-18 ccache libmysqlclient-dev libssl-dev libbz2-dev \
-            libreadline-dev libncurses-dev libboost-all-dev zlib1g-dev
-
-      - name: Restore ccache
-        uses: actions/cache@v6
+          sudo apt-get install -y --no-install-recommends git python3 cmake ninja-build clang-18 ccache \
+            libmysqlclient-dev libssl-dev libbz2-dev libreadline-dev libncurses-dev libboost-all-dev zlib1g-dev
+      - name: Cache compiler output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache:linux-arm64:${{ env.CORE_REF }}:${{ github.run_id }}
-          restore-keys: |
-            ccache:linux-arm64:${{ env.CORE_REF }}:
-            ccache:linux-arm64:
-
-      # The macOS flags without ThinLTO and PGO: the profile is Apple clang's, and neither changes what is allocated.
-      - name: Configure
+          key: playbot-noble-clang18-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: playbot-noble-clang18-
+      - name: Build and install core with static modules
+        shell: bash
         run: |
-          cmake -S src -B build -G Ninja \
-            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang-18 \
-            -DCMAKE_CXX_COMPILER=clang++-18 \
-            -DAPPS_BUILD=all \
-            -DTOOLS_BUILD=none \
-            -DSCRIPTS=static \
-            -DMODULES=static \
-            -DBUILD_TESTING=OFF \
-            -DWITH_WARNINGS=OFF \
-            -DUSE_COREPCH=ON \
-            -DUSE_SCRIPTPCH=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-
-      - name: Reset ccache statistics
-        run: ccache -z
-
-      - name: Build
-        run: cmake --build build -j"$(nproc)"
-
-      - name: ccache stats
-        run: ccache -sv
-
-      - name: Install
-        run: |
-          DESTDIR="$GITHUB_WORKSPACE/stage" cmake --install build
-          ln -s "$GITHUB_WORKSPACE/stage$PREFIX" "$GITHUB_WORKSPACE/out"
-          test -f "$GITHUB_WORKSPACE/out/bin/worldserver"
-
-      # The pool is macOS only (SmallBlockPool.h), so this build must not contain it.
-      - name: Check the small-block pool is not built in
-        run: |
-          nm -C "$GITHUB_WORKSPACE/out/bin/worldserver" > syms.txt
-          grep -q 'World::Update' syms.txt || { echo "no symbol table to check"; exit 1; }
-          if grep -q 'SmallBlockPool::Age' syms.txt; then echo "SmallBlockPool is in the Linux build"; exit 1; fi
-
-      - name: Stage the SQL the updater needs
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/out/sql-source/data/sql" \
-                   "$GITHUB_WORKSPACE/out/sql-source/modules/mod-playerbots/data"
-          for d in updates archive custom create playerbots; do
-            [ -d "src/data/sql/$d" ] || continue
-            cp -R "src/data/sql/$d" "$GITHUB_WORKSPACE/out/sql-source/data/sql/"
-          done
-          cp -R src/modules/mod-playerbots/data/sql \
-                "$GITHUB_WORKSPACE/out/sql-source/modules/mod-playerbots/data/"
-          for db in auth characters world; do
-            mkdir -p "$GITHUB_WORKSPACE/out/sql-source/data/sql/custom/db_$db"
-          done
-          mkdir -p "$GITHUB_WORKSPACE/out/sql-source/modules/mod-playerbots/data/sql/playerbots/archive"
-
-      - name: Write manifest
-        run: |
-          {
-            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "runner=${{ runner.name }} $(. /etc/os-release; echo "$PRETTY_NAME") $(uname -m) $(ldd --version | head -1)"
-            echo "compiler=$(clang++-18 --version | head -1)"
-            echo "core_ref=$CORE_REF $(git -C src rev-parse HEAD)"
-            echo "module_ref=$MODULE_REF $(git -C src/modules/mod-playerbots rev-parse HEAD)"
-            echo "bridge_ref=$BRIDGE_REF $(git -C src/modules/mod-questie-bridge rev-parse HEAD)"
-            echo "ci_commit=$(git -C ci rev-parse HEAD)"
-            echo "jemalloc_stats=$(grep -cx '#define JEMALLOC_STATS' src/deps/jemalloc/jemalloc_internal_defs.h.in.cmake)"
-            for p in ci/patches/*.patch ci/patches/module/*.patch; do
-              echo "patch=$(basename "$p") $(sha256sum "$p" | cut -d' ' -f1)"
-            done
-          } > out/bin/BUILD-MANIFEST.txt
-          cat out/bin/BUILD-MANIFEST.txt
-
-      - name: Report sizes
-        run: du -sh out/bin && ls -lh out/bin
-
-      - uses: actions/upload-artifact@v5
+          if ! bash ci/scripts/build-playbot.sh 2>&1 | tee build.log; then
+            # Keep the first compiler diagnostics visible in the Checks API.
+            grep -m5 -E 'error:|CMake Error|undefined reference|fatal error' build.log | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done || true
+            exit 1
+          fi
+      - name: Package servers, configuration templates, SQL and build provenance
+        run: bash ci/scripts/package-playbot.sh "stage$PREFIX"
+      - name: Upload Linux package and checksum
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-pb-linux-arm64
-          path: stage/opt/azerothcore-pb/
-          retention-days: 30
+          name: azerothcore-linux-x86_64-${{ env.PATCH_SET }}-${{ needs.resolve.outputs.key }}-${{ github.run_attempt }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/BUILD-MANIFEST.txt
+          compression-level: 0
           if-no-files-found: error
+          retention-days: 30
+
+  release:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download this build only
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify release files
+        working-directory: dist
+        run: |
+          test -s BUILD-MANIFEST.txt
+          sha256sum azerothcore-linux-x86_64.tar.gz | diff -u azerothcore-linux-x86_64.tar.gz.sha256 -
+          grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" BUILD-MANIFEST.txt
+          grep -Fxq "core=$CORE_REPO@${{ needs.resolve.outputs.core }}" BUILD-MANIFEST.txt
+          for patch in 0049-playbot-server 0050-azerothcore-zulaman-reborn 0051-zulaman-reborn-scripts \
+                       0052-playerbots-zulaman-reborn modules/mod-zulaman-reborn; do
+            grep -Eq "^[0-9a-f]{64}  patches_flower/${patch}\\.patch$" BUILD-MANIFEST.txt
+          done
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_KEY: ${{ needs.resolve.outputs.key }}
+          CORE_SHA: ${{ needs.resolve.outputs.core }}
+          MODULES_LOCK: ${{ needs.resolve.outputs.modules }}
+        run: |
+          tag="v$(date -u +%Y.%m.%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${BUILD_KEY}"
+          flags=(--latest)
+          if [[ $PATCH_SET != all ]]; then flags=(--prerelease --latest=false); fi
+          {
+            printf 'Ubuntu 24.04 x86_64 · Release · static modules · `%s`\n\n' "$PATCH_SET"
+            printf '[Core · %s](%s/%s/commit/%s) · [CI · %s](%s/%s/commit/%s)\n\n' \
+              "$CORE_REPO" "$GITHUB_SERVER_URL" "$CORE_REPO" "$CORE_SHA" \
+              "$GH_REPO" "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_SHA"
+            if [[ $PATCH_SET == all ]]; then
+              printf 'Source patches: `patches/` · custom patches: `patches_flower/`\n\n'
+            else
+              printf 'Custom patches: `patches_flower/`\n\n'
+            fi
+            printf '[Zul’Aman 10H setup](%s/%s/blob/%s/patches_flower/README.md) · Manual SQL in `sql/mod-zulaman-reborn/`\n\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_SHA"
+            printf '```\n%s\n```\n\n' "$MODULES_LOCK"
+            printf '[Build log](%s/%s/actions/runs/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$GITHUB_RUN_ID"
+          } > notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" "${flags[@]}" \
+            --title "Playbot Linux x86_64 + modules · $PATCH_SET · #$GITHUB_RUN_NUMBER" \
+            --notes-file notes.md dist/azerothcore-linux-x86_64.tar.gz \
+            dist/azerothcore-linux-x86_64.tar.gz.sha256 dist/BUILD-MANIFEST.txt
+          printf '[Download Release](%s/%s/releases/tag/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$GITHUB_STEP_SUMMARY"

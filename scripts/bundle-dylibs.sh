@@ -68,7 +68,7 @@ done
 echo "bundled $bundled dylibs into $libdir"
 ls -1 "$libdir"
 
-moddir="$(strings "$libdir/libcrypto.3.dylib" | grep -E '^/.*/ossl-modules$' | sed -n 1p)"
+moddir="${OPENSSL_MODULES:-$(strings "$libdir/libcrypto.3.dylib" | grep -E '^/.*/ossl-modules$' | sed -n 1p)}"
 [ -f "$moddir/legacy.dylib" ] || { echo "no legacy.dylib in '$moddir'" >&2; exit 1; }
 mkdir -p "$libdir/ossl-modules"
 cp "$moddir/legacy.dylib" "$libdir/ossl-modules/legacy.dylib"

@@ -32,7 +32,8 @@ while read -r repo branch sha; do
      grep -Fq 'player->SetSummonPoint(summoner);' "$module/src/LuaEngine/methods/PlayerMethods.h"; then
     patches+=(ci/patches_flower/compat/mod-ale-summon.patch)
   fi
-  for patch in "${patches[@]}"; do
+  # The system Bash 3.2 on macOS treats an empty array as unset with nounset.
+  for patch in ${patches[@]+"${patches[@]}"}; do
     echo "Applying $patch to $name" >&2
     git -C "$module" apply --index --whitespace=nowarn "$PWD/$patch"
     (cd ci && sha256sum "${patch#ci/}") >> patches.sha256

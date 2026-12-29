@@ -1,86 +1,32 @@
 # azerothcore-ci
 
-**Ubuntu 24.04 x86_64 · Flower + Playerbots + 祖阿曼再临 10H**
-[编译、安装和旧服升级指南](patches_flower/README.md) · [Playbot Linux 构建](../../actions/workflows/playbot-linux.yml)
+**Flower + Playerbots + 祖阿曼再临 10H** · [发布包](https://github.com/langzaifei/azerothcore-ci/releases) · [Ubuntu 安装和旧服升级](patches_flower/README.md)
 
-## Original macOS build
+所有修改和发布均使用 `main`。推送到 `main` 后，两个工作流独立编译和发布。也可进入 Actions，选择一个工作流，在 `main` 上点击 **Run workflow**。
 
-Builds the mod-playerbots server for an arm64 Mac on GitHub Actions, so the
-machine that runs the server does not need the build toolchain or the Homebrew
-libraries installed.
+| 工作流 | 运行环境 | Release 包 | 标签 |
+| --- | --- | --- | --- |
+| [build-linux.yml](https://github.com/langzaifei/azerothcore-ci/actions/workflows/build-linux.yml) | 正式服 Ubuntu 24.04 x86_64 | `azerothcore-linux-x86_64.tar.gz` | `v…`，完整版设为 Latest |
+| [build-macos.yml](https://github.com/langzaifei/azerothcore-ci/actions/workflows/build-macos.yml) | 本机测试服 macOS 26 Apple Silicon | `azerothcore-macos-arm64.tar.gz` | `macos-<运行 ID>-<尝试号>`，保留 Linux Latest |
 
-Nothing here is a fork of anything: the workflow checks out
-`mod-playerbots/azerothcore-wotlk` and `mod-playerbots/mod-playerbots` at the
-refs you pass, applies the patches in `patches/`, and uploads an installable
-payload.
+Linux 每天北京时间 03:27 计划检查上游版本。如果已发布相同核心、模块和 CI 提交的完整包，则跳过构建。两个工作流均默认使用 `all`，手动选择 `server-only` 会跳过 `patches/` 的优化并发布预发布包。发布不会自动替换已安装的服务器。
 
-## What comes out
+两个平台都从 `mod-playerbots/azerothcore-wotlk` 的 `Playerbot` 分支及 [模块清单](playbot-modules.txt) 解析提交，应用 [Flower 补丁](patches_flower/README.md)。每次构建分别锁定版本，包内的 `BUILD-MANIFEST.txt` 记录实际提交、编译平台和补丁校验值。
 
-Artifact `server-pb-macos-arm64`, laid out like an AzerothCore install prefix:
+## Mac 安装
 
-- `bin/worldserver`, `bin/authserver`
-- `bin/lib/` — every non-system dylib the binaries load (boost, openssl@3,
-  readline, the MySQL client), with the load commands repointed at
-  `@executable_path/lib` and re-signed ad hoc. The payload does not read
-  `/opt/homebrew`.
-- `bin/BUILD-MANIFEST.txt` — the two source commits, the patch hashes, the
-  runner and the compiler that produced it.
-- `etc/*.dist` — the reference configs for that revision.
-
-The MySQL *server* is a separate matter: it still has to be installed and
-running on the machine that hosts the databases.
-
-`worldserver.conf` and `authserver.conf` each need `SourceDirectory` pointing at
-the installed `sql-source/`: that is where the DB updater reads the SQL at every
-startup, and a server that cannot find it shuts itself down. The install script
-refuses to finish if either config is missing it.
-
-## Running a build
+从 `macos-` 标签下载 arm64 压缩包和同名 `.sha256` 文件，在空目录中执行以下命令。
 
 ```sh
-gh workflow run build-macos.yml -R mybaixinyu/azerothcore-ci
-# optionally pin the sources:
-gh workflow run build-macos.yml -R mybaixinyu/azerothcore-ci \
-    -f core_ref=Playerbot -f module_ref=master
+shasum -a 256 -c azerothcore-macos-arm64.tar.gz.sha256
+tar -xzf azerothcore-macos-arm64.tar.gz
+bin/authserver --version
+bin/worldserver --version
 ```
 
-Then install the result on the server machine:
+已安装并登录 GitHub CLI 时，也可以在仓库根目录执行 `scripts/install-artifact.sh <新目录> [macos-标签]`。省略标签时选择最近的 Mac 完整版。
 
-```sh
-scripts/install-artifact.sh            # newest successful run
-scripts/install-artifact.sh <run-id>   # a specific run
-```
-
-`install-artifact.sh` refuses to run while `worldserver` is up, keeps the
-previous binaries as `bin/*.bak-<timestamp>`, and only ever writes `*.dist`
-files into `etc/` — the live configs are left alone.
-
-### ThinLTO
-
-Builds use ThinLTO by default (`-f lto=false` turns it off) and fail if an object file is not bitcode. Measured
-at 1000 bots on 2026-10-31: about 15% fewer instructions and 6 to 11% less CPU time. Two builds of the same
-sources run side by side took 38 minutes with it, on an empty cache, and 37 without it, on an old one.
-
-### PGO
-
-A build uses `pgo/worldserver.profdata` when that file exists. To make one: dispatch with `-f pgo_generate=true`,
-install that run, start `worldserver` and `authserver` with `LLVM_PROFILE_FILE` set and let them run under load, stop
-them cleanly (the profile is written at exit), then `xcrun llvm-profdata merge --sparse -o pgo/worldserver.profdata <raw files>`.
-Both servers use the one profile, and `main` and `StartDB` exist in each; without authserver's raw file its two have no
-record of their own and are reported as hash mismatches. `--sparse` drops functions the
-training never ran, so they compile as unprofiled code; without it they are marked cold, and a training run without a
-real player would mark code only a real player reaches. A source change only loses the profile for the functions it
-changes.
-
-### ThreadSanitizer build
-
-`-f tsan=true` builds the same sources with `-DTSAN=ON` and debug info, checks that
-the playerbots module was compiled with `-fsanitize=thread`, bundles the compiler's
-TSan runtime and the `.dSYM`s, and uploads `server-pb-macos-arm64-tsan` with its own
-ccache. `scripts/install-artifact.sh --tsan <run-id>` puts it in `server-pb/bin-tsan/`
-only, after checking its core matches the installed one; it shares `etc/`, data and
-`sql-source/`, and is started by hand for a test run. Each install replaces `bin-tsan/` wholesale
-(`rsync --delete`), so start it from another directory, which then holds the logs and reports.
+压缩包包含 `bin/lib/` 动态库、OpenSSL legacy provider、`etc/` 配置模板和 `sql-source/`。数据库服务、游戏数据及正式服配置需单独准备。首次安装请把 `.conf.dist` 复制为 `.conf`，设置本机数据库连接、两端的 `SourceDirectory` 和 World 的 `DataDir`。升级前先停服并备份数据库和配置，保留原有 `.conf` 文件。
 
 ## Patches
 
@@ -361,8 +307,7 @@ build instead of being silently skipped.
 The patches are deliberately left uncommitted in the build tree, so the revision
 banner keeps the `+` suffix that marks a patched build.
 
-## Keeping the workflow honest
+## Build scripts
 
-The cmake flags in `build-macos.yml` mirror the ones the local build used. If
-either side changes, change both — a silent divergence shows up as behaviour
-that only reproduces on one of the two builds.
+Both workflows use `scripts/build-playbot.sh` for the CMake configuration and
+`scripts/package-playbot.sh` for packaging, validation and the build manifest.

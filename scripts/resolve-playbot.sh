@@ -20,9 +20,10 @@ build=true
 if [[ $GITHUB_EVENT_NAME == schedule ]]; then
   # A failed publish must be retried even when the temporary artifact exists.
   last=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '
-    [.[] | select(.draft == false and .prerelease == false)][0] |
-    select(([.assets[]? | select(.state == "uploaded" and .size > 0) | .name] |
-      contains(["azerothcore-linux-x86_64.tar.gz", "azerothcore-linux-x86_64.tar.gz.sha256", "BUILD-MANIFEST.txt"]))) | .tag_name')
+    [.[] | select(.draft == false and .prerelease == false) |
+      select(([.assets[]? | select(.state == "uploaded" and .size > 0) | .name] |
+        contains(["azerothcore-linux-x86_64.tar.gz", "azerothcore-linux-x86_64.tar.gz.sha256", "BUILD-MANIFEST.txt"])))] |
+    .[0].tag_name')
   if [[ $last == *-"$key" ]]; then build=false; fi
 fi
 {

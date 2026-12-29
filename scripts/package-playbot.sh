@@ -3,13 +3,31 @@
 set -euo pipefail
 out=${1:?missing staged installation}
 package=azerothcore-linux-x86_64.tar.gz
+manifest=BUILD-MANIFEST.txt
+compiler=clang++-18
+if [[ $(uname) == Darwin ]]; then
+  package=azerothcore-macos-arm64.tar.gz
+  manifest=BUILD-MANIFEST-macos.txt
+  compiler=clang++
+  bash ci/scripts/bundle-dylibs.sh "$out/bin"
+  test -s "$out/bin/lib/ossl-modules/legacy.dylib"
+  while IFS= read -r file; do
+    [[ $(file -b "$file") == *Mach-O* ]] || continue
+    lipo "$file" -verify_arch arm64
+    codesign --verify "$file"
+    if otool -L "$file" | tail -n +2 | grep -E '^[[:space:]]+/(opt|Users|usr/local)/'; then exit 1; fi
+  done < <(find "$out/bin" -type f)
+fi
 for server in authserver worldserver; do
   test -x "$out/bin/$server"
   test -s "$out/etc/$server.conf.dist"
   "$out/bin/$server" --version
-  ldd "$out/bin/$server" > "$out/$server.ldd.txt"
-  if grep -F 'not found' "$out/$server.ldd.txt"; then exit 1; fi
-  sed -i 's|^SourceDirectory = ""$|SourceDirectory = "/opt/azerothcore/sql-source"|' "$out/etc/$server.conf.dist"
+  if [[ $(uname) == Linux ]]; then
+    ldd "$out/bin/$server" > "$out/$server.ldd.txt"
+    if grep -F 'not found' "$out/$server.ldd.txt"; then exit 1; fi
+  fi
+  sed -i.bak 's|^SourceDirectory = ""$|SourceDirectory = "/opt/azerothcore/sql-source"|' "$out/etc/$server.conf.dist"
+  rm "$out/etc/$server.conf.dist.bak"
   grep -Fxq 'SourceDirectory = "/opt/azerothcore/sql-source"' "$out/etc/$server.conf.dist"
 done
 mkdir -p "$out/sql-source/data/sql" dist
@@ -67,10 +85,11 @@ mkdir -p "$out/sql-source/modules/mod-playerbots/data/sql/playerbots/archive"
   echo 'local_module=mod-zulaman-reborn'
   sed 's/^/module=/' modules.lock
   echo "platform=$(uname -sm)"
-  clang++-18 --version
+  "$compiler" --version
   cat patches.sha256
 } > "$out/BUILD-MANIFEST.txt"
-cp "$out/BUILD-MANIFEST.txt" dist/
+cp "$out/BUILD-MANIFEST.txt" "dist/$manifest"
+export COPYFILE_DISABLE=1
 tar -C "$out" -czf "dist/$package" .
 cd dist
 tar -tzf "$package" > "$package.list"

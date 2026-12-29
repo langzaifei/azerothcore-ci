@@ -1,6 +1,6 @@
 # Ubuntu 24.04 x86_64 上的 Flower、Playerbots 与祖阿曼再临
 
-选择 **Playbot Linux x86_64**。`all` 和 `server-only` 都包含再临，后者省略 `patches/` 的优化。仓库另两个通用工作流不装 Flower。只有 `main` 成功构建后才发布 Release，测试分支请从 Actions 下载 Artifact。
+在 `main` 上选择 **build-linux** 发布 Ubuntu 24.04 x86_64 正式服，或选择 **build-macos** 发布 Apple Silicon 测试服。两者都包含 Flower、Playerbots 和祖阿曼再临。默认 `all` 应用全部补丁，手动选择 `server-only` 会省略 `patches/` 的优化并发布预发布包。下文的安装命令适用于 Ubuntu。
 
 原门通向 70 级十人普通。80 级团队用门口独立传送门 956880 进入十人英雄，地图 568、难度 2。英雄基础周期 604800 秒，按核心的团队重置日管理。重启保留进度。建议两坦、两至三治疗，装等 264～277。
 

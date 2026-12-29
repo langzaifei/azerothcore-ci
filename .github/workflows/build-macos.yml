@@ -1,277 +1,133 @@
 name: build-macos
+run-name: 本机测试服 · macOS arm64 · ${{ inputs.patches || 'all' }} · ${{ github.event_name }}
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      core_ref:
-        description: 'mod-playerbots/azerothcore-wotlk ref'
-        default: 'Playerbot'
-      module_ref:
-        description: 'mod-playerbots/mod-playerbots ref'
-        default: 'master'
-      bridge_ref:
-        description: 'Aldori15/mod-questie-bridge ref'
-        default: 'main'
-      tsan:
-        description: 'Build with ThreadSanitizer (separate artifact, never installed into server-pb)'
-        type: boolean
-        default: false
-      lto:
-        description: 'Build with ThinLTO'
-        type: boolean
-        default: true
-      pgo_generate:
-        description: 'Instrument for a PGO training run instead of using pgo/worldserver.profdata'
-        type: boolean
-        default: false
-      link_map:
-        description: 'Also upload a linker map of worldserver (which object every symbol was taken from)'
-        type: boolean
-        default: false
+      patches:
+        description: 'all 包含所有补丁，server-only 仅应用 Flower 定制补丁'
+        type: choice
+        options: [all, server-only]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playbot-macos-${{ github.ref }}-${{ inputs.patches || 'all' }}
+  cancel-in-progress: false
+
+env:
+  CORE_REPO: mod-playerbots/azerothcore-wotlk
+  PATCH_SET: ${{ inputs.patches || 'all' }}
 
 jobs:
+  resolve:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      core: ${{ steps.revision.outputs.core }}
+      modules: ${{ steps.revision.outputs.modules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: ci
+          persist-credentials: false
+      - id: revision
+        run: bash ci/scripts/resolve-playbot.sh
+
   build:
-    runs-on: xcode-27
+    needs: resolve
+    runs-on: macos-26
+    timeout-minutes: 300
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     env:
-      # Only a staging layout: patch 0002 makes the binaries find their configs
-      # and OpenSSL provider relative to where they are run from, so nothing
-      # built here depends on this path.
-      PREFIX: /opt/azerothcore-pb
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_COMPRESS: 'true'
-      VARIANT: ${{ inputs.tsan && '-tsan' || '' }}
-      LTO_FLAG: ${{ inputs.lto && '-flto=thin' || '' }}
-      CCACHE_KEY: xcode-27${{ inputs.tsan && '-tsan' || '' }}${{ inputs.lto && '-lto' || '' }}${{ inputs.pgo_generate && '-pgen' || '' }}
-
     steps:
-      - name: Checkout CI repo
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: ci
-
-      - name: Checkout core
-        uses: actions/checkout@v7
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          repository: mod-playerbots/azerothcore-wotlk
-          ref: ${{ inputs.core_ref }}
+          repository: ${{ env.CORE_REPO }}
+          ref: ${{ needs.resolve.outputs.core }}
           path: src
-
-      - name: Checkout playerbots module
-        uses: actions/checkout@v7
-        with:
-          repository: mod-playerbots/mod-playerbots
-          ref: ${{ inputs.module_ref }}
-          path: src/modules/mod-playerbots
-
-      # Server side of the Questie-335 addon; pure script module, no SQL.
-      - name: Checkout questie bridge module
-        uses: actions/checkout@v7
-        with:
-          repository: Aldori15/mod-questie-bridge
-          ref: ${{ inputs.bridge_ref }}
-          path: src/modules/mod-questie-bridge
-
-      # Left uncommitted on purpose: the worldserver revision banner then carries
-      # the '+' suffix that marks a patched tree, exactly like a local build.
-      - name: Apply patches
+          persist-credentials: false
+      - name: Apply core and module patches
+        env:
+          MODULES_LOCK: ${{ needs.resolve.outputs.modules }}
         run: |
-          for p in "$GITHUB_WORKSPACE"/ci/patches/*.patch; do
-            echo "== $p"
-            git -C src apply --verbose "$p"
-          done
-          for p in "$GITHUB_WORKSPACE"/ci/patches/module/*.patch; do
-            echo "== $p"
-            git -C src/modules/mod-playerbots apply --verbose "$p"
-          done
-          bash "$GITHUB_WORKSPACE"/ci/scripts/check-0045.sh src
-
+          test "$(uname -m)" = arm64
+          bash ci/scripts/apply-playbot.sh src "$PATCH_SET" > patches.sha256
+          printf '%s\n' "$MODULES_LOCK" > modules.lock
+          bash ci/scripts/checkout-playbot-modules.sh
       - name: Install dependencies
-        run: |
-          brew update --quiet
-          brew install --quiet boost openssl@3 readline mysql@8.4 ccache ninja
-
-      - name: Restore ccache
-        uses: actions/cache@v6
+        run: brew install boost openssl@3 readline mysql@8.4 ccache ninja cmake
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache:${{ env.CCACHE_KEY }}:${{ inputs.core_ref }}:${{ github.run_id }}
-          restore-keys: |
-            ccache:${{ env.CCACHE_KEY }}:${{ inputs.core_ref }}:
-            ccache:${{ env.CCACHE_KEY }}:
-
-      # Flags mirror the local build; keep the two in step when either changes.
-      # TSan reports need line numbers, so that variant also carries debug info.
-      - name: Configure
+          key: playbot-macos-26-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: playbot-macos-26-arm64-
+      - name: Build native servers and bundle the runtime
         run: |
-          pgo_flag=
-          if [ "${{ inputs.pgo_generate }}" = true ]; then
-            pgo_flag=-fprofile-generate
-          elif [ -f "$GITHUB_WORKSPACE/ci/pgo/worldserver.profdata" ]; then
-            pgo_flag="-fprofile-use=$GITHUB_WORKSPACE/ci/pgo/worldserver.profdata"
-          fi
-          cmake -S src -B build -G Ninja \
-            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
-            -DCMAKE_BUILD_TYPE=${{ inputs.tsan && 'RelWithDebInfo' || 'Release' }} \
-            -DTSAN=${{ inputs.tsan && 'ON' || 'OFF' }} \
-            -DCMAKE_C_FLAGS="$LTO_FLAG $pgo_flag" \
-            -DCMAKE_CXX_FLAGS="$LTO_FLAG $pgo_flag" \
-            -DCMAKE_EXE_LINKER_FLAGS="$LTO_FLAG $pgo_flag" \
-            -DAPPS_BUILD=all \
-            -DTOOLS_BUILD=none \
-            -DSCRIPTS=static \
-            -DMODULES=static \
-            -DBUILD_TESTING=OFF \
-            -DWITH_WARNINGS=OFF \
-            -DUSE_COREPCH=ON \
-            -DUSE_SCRIPTPCH=ON \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DOPENSSL_ROOT_DIR=/opt/homebrew/opt/openssl@3 \
-            -DMYSQL_ADD_INCLUDE_PATH=/opt/homebrew/opt/mysql@8.4/include/mysql \
-            -DREADLINE_INCLUDE_DIR=/opt/homebrew/opt/readline/include \
-            -DREADLINE_LIBRARY=/opt/homebrew/opt/readline/lib/libreadline.dylib
-
-      # The core only adds -fsanitize=thread to targets that link its option interface;
-      # the module is where the races were, so check its flags rather than assume them.
-      - name: Check the module is instrumented
-        if: inputs.tsan
-        run: |
-          awk '/^build [^:]*mod-playerbots[^:]*TravelMgr\.cpp\.o:/{f=1} f&&/^  FLAGS/{print; exit}' build/build.ninja \
-            | grep -q -- '-fsanitize=thread'
-
-      # The ccache statistics live in the cache directory and accumulate across runs;
-      # zero them so the report below describes this build only.
-      - name: Reset ccache statistics
-        run: ccache -z
-
-      - name: Build
-        run: cmake --build build -j"$(sysctl -n hw.ncpu)"
-
-      # The flags reach every target only through CMake's defaults, so read an object
-      # file: a ThinLTO one is bitcode (raw or with the Darwin wrapper), not Mach-O.
-      - name: Check the objects are bitcode
-        if: inputs.lto
-        run: |
-          obj=$(find build -name 'Unit.cpp.o' | head -1)
-          case "$(xxd -l4 -p "$obj")" in
-            4243c0de|dec0170b) ;;
-            *) echo "$obj is not bitcode"; exit 1 ;;
-          esac
-
-      # Read the hit rate here rather than inferring it from the wall clock.
-      - name: ccache stats
-        run: ccache -sv
-
-      - name: Install
-        run: |
-          DESTDIR="$GITHUB_WORKSPACE/stage" cmake --install build
-          ln -s "$GITHUB_WORKSPACE/stage$PREFIX" "$GITHUB_WORKSPACE/out"
-          test -f "$GITHUB_WORKSPACE/out/bin/worldserver"
-
-      # Sanitizer builds compile without the pool (SmallBlockPool.h), so they have no SystemNew to check.
-      - name: Check 0043's one system allocation call
-        if: ${{ !inputs.tsan }}
-        run: bash "$GITHUB_WORKSPACE"/ci/scripts/check-0043.sh ${{ inputs.pgo_generate && '--instrumented' || '' }} "$GITHUB_WORKSPACE/out/bin/worldserver"
-
-      - name: Bundle dylibs
-        run: ci/scripts/bundle-dylibs.sh "$GITHUB_WORKSPACE/out/bin"
-
-      # The debug info stays in the build tree's object files; the server machine has none.
-      - name: Collect debug symbols
-        if: inputs.tsan
-        run: |
-          for b in worldserver authserver; do
-            dsymutil "$GITHUB_WORKSPACE/out/bin/$b" -o "$GITHUB_WORKSPACE/out/bin/$b.dSYM"
-          done
-          du -sh "$GITHUB_WORKSPACE"/out/bin/*.dSYM
-
-      # The DB updater reads its SQL from SourceDirectory, which on the server
-      # machine points at the copy installed from here. base/ (fresh-install
-      # dumps) and old/ (pre-3.3.5 history) are not in updates_include, so the
-      # updater never looks at them.
-      - name: Stage the SQL the updater needs
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE/out/sql-source/data/sql" \
-                   "$GITHUB_WORKSPACE/out/sql-source/modules/mod-playerbots/data"
-          for d in updates archive custom create playerbots; do
-            [ -d "src/data/sql/$d" ] || continue
-            cp -R "src/data/sql/$d" "$GITHUB_WORKSPACE/out/sql-source/data/sql/"
-          done
-          cp -R src/modules/mod-playerbots/data/sql \
-                "$GITHUB_WORKSPACE/out/sql-source/modules/mod-playerbots/data/"
-          # git does not carry empty directories, and updates_include lists these
-          # by name: without them every startup logs a "does not exist, skipped".
-          for db in auth characters world; do
-            mkdir -p "$GITHUB_WORKSPACE/out/sql-source/data/sql/custom/db_$db"
-          done
-          mkdir -p "$GITHUB_WORKSPACE/out/sql-source/modules/mod-playerbots/data/sql/playerbots/archive"
-          du -sh "$GITHUB_WORKSPACE/out/sql-source"
-
-      - name: Check the OpenSSL legacy provider is bundled
-        run: test -f "$GITHUB_WORKSPACE/out/bin/lib/ossl-modules/legacy.dylib"
-
-      - name: Write manifest
-        run: |
-          {
-            echo "built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "runner=${{ runner.name }} macOS $(sw_vers -productVersion) $(uname -m) xcode=$(xcodebuild -version | head -1)"
-            echo "compiler=$(c++ --version | head -1)"
-            echo "core_ref=${{ inputs.core_ref }} $(git -C src rev-parse HEAD)"
-            echo "module_ref=${{ inputs.module_ref }} $(git -C src/modules/mod-playerbots rev-parse HEAD)"
-            echo "bridge_ref=${{ inputs.bridge_ref }} $(git -C src/modules/mod-questie-bridge rev-parse HEAD)"
-            echo "ci_commit=$(git -C ci rev-parse HEAD)"
-            echo "tsan=${{ inputs.tsan }}"
-            echo "lto=${{ inputs.lto }}"
-            echo "pgo_generate=${{ inputs.pgo_generate }}"
-            [ "${{ inputs.pgo_generate }}" != true ] && [ -f ci/pgo/worldserver.profdata ] && echo "pgo_profile=$(shasum -a 256 ci/pgo/worldserver.profdata | cut -d' ' -f1)"
-            for p in ci/patches/*.patch ci/patches/module/*.patch; do
-              echo "patch=$(basename "$p") $(shasum -a 256 "$p" | cut -d' ' -f1)"
-            done
-          } > out/bin/BUILD-MANIFEST.txt
-          cat out/bin/BUILD-MANIFEST.txt
-
-      - name: Check the payload is self-contained
-        run: |
-          fail=0
-          while read -r f; do
-            case "$(file -b "$f")" in *Mach-O*) ;; *) continue ;; esac
-            bad=$(otool -L "$f" | tail -n +2 | awk '{print $1}' \
-              | grep -vE '^(/usr/lib/|/System/|@executable_path/|@rpath/|@loader_path/)' || true)
-            if [ -n "$bad" ]; then echo "$f still points outside the bundle:"; echo "$bad"; fail=1; fi
-          done < <(find out/bin -type f)
-          exit $fail
-
-      - name: Report sizes
-        run: du -sh out/bin out/bin/lib && ls -lh out/bin
-
-      # For comparing which copy of an inline function the link keeps in an instrumented and a normal build. Runs the
-      # worldserver link again with -map, writing to a scratch output after the payload is staged, so the payload is
-      # not touched.
-      - name: Linker map of worldserver
-        if: inputs.link_map
-        run: |
-          cmd=$(ninja -C build -t commands worldserver | tail -1)
-          printf '%s\n' "$cmd" | cut -c1-300
-          case "$cmd" in *" @"*) echo "the link uses a response file"; exit 1 ;; esac
-          out=$(printf '%s\n' "$cmd" | grep -oE ' -o [^ ]*worldserver( |$)' | head -1 | cut -c5- | tr -d ' ')
-          [ -n "$out" ] || { echo "last command is not the worldserver link"; exit 1; }
-          new=${cmd/" -o $out"/" -o $RUNNER_TEMP/worldserver-maplink -Wl,-map,$GITHUB_WORKSPACE/worldserver.map"}
-          [ "$new" != "$cmd" ] || { echo "could not rewrite the output path"; exit 1; }
-          (cd build && eval "$new")
-          grep -c . "$GITHUB_WORKSPACE/worldserver.map"
-
-      - uses: actions/upload-artifact@v5
-        if: inputs.link_map
+          bash ci/scripts/build-playbot.sh
+          bash ci/scripts/package-playbot.sh stage/opt/azerothcore
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
         with:
-          name: worldserver-map${{ inputs.pgo_generate && '-pgen' || '' }}
-          path: worldserver.map
-          retention-days: 30
+          name: azerothcore-macos-arm64-${{ github.run_attempt }}
+          path: |
+            dist/azerothcore-macos-arm64.tar.gz
+            dist/azerothcore-macos-arm64.tar.gz.sha256
+            dist/BUILD-MANIFEST-macos.txt
+          compression-level: 0
           if-no-files-found: error
+          retention-days: 30
 
-      - uses: actions/upload-artifact@v5
+  release:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/main' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: server-pb-macos-arm64${{ env.VARIANT }}
-          path: stage/opt/azerothcore-pb/
-          retention-days: 30
-          if-no-files-found: error
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify and publish the Mac release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CORE: ${{ needs.resolve.outputs.core }}
+          MODULES_LOCK: ${{ needs.resolve.outputs.modules }}
+        run: |
+          package=azerothcore-macos-arm64.tar.gz
+          manifest=BUILD-MANIFEST-macos.txt
+          sha256sum "$package" | diff -u "$package.sha256" -
+          tar -xOzf "$package" ./BUILD-MANIFEST.txt | cmp - "$manifest"
+          grep -Fxq "ci=$GITHUB_REPOSITORY@$GITHUB_SHA" "$manifest"
+          grep -Fxq "core=$CORE_REPO@$CORE" "$manifest"
+          grep -Fxq "patch_set=$PATCH_SET" "$manifest"
+          grep -Fxq 'platform=Darwin arm64' "$manifest"
+          sed -n 's/^module=//p' "$manifest" | diff -u <(printf '%s\n' "$MODULES_LOCK") -
+          tag="macos-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          flags=(--latest=false)
+          if [[ $PATCH_SET != all ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" --target "$GITHUB_SHA" "${flags[@]}" \
+            --title "Playbot macOS arm64 · $PATCH_SET · #$GITHUB_RUN_NUMBER" \
+            --notes "Core $CORE · $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
+            "$package" "$package.sha256" "$manifest"
+          printf '[Download macOS Release](%s/%s/releases/tag/%s)\n' "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$GITHUB_STEP_SUMMARY"
