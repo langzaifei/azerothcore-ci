@@ -1,11 +1,11 @@
 diff --git a/src/server/game/Maps/Map.cpp b/src/server/game/Maps/Map.cpp
-index ba4c57e..5874fa8 100644
+index 420cadb..329c16f 100644
 --- a/src/server/game/Maps/Map.cpp
 +++ b/src/server/game/Maps/Map.cpp
-@@ -537,6 +537,16 @@ void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
+@@ -602,6 +602,16 @@ void Map::Update(const uint32 t_diff, const uint32 s_diff, bool  /*thread*/)
          METRIC_TAG("map_instanceid", std::to_string(GetInstanceId())));
  }
- 
+
 +// The list holds pointers to objects scattered across the heap, beyond hardware prefetch.
 +// Offsets are the 128-byte lines of Creature that Update reads most: object header, update
 +// timers, spline and AI pointers, current spells, owned auras and aura masks, visible auras,
@@ -16,26 +16,26 @@ index ba4c57e..5874fa8 100644
 +        __builtin_prefetch(reinterpret_cast<char const*>(obj) + offset);
 +}
 +
- void Map::UpdateNonPlayerObjects(uint32 const diff)
+ namespace
  {
-     for (WorldObject* obj : _pendingAddUpdatableObjectList)
-@@ -547,6 +557,9 @@ void Map::UpdateNonPlayerObjects(uint32 const diff)
+     UpdatableMapObject* ToUpdatableMapObject(WorldObject* obj)
+@@ -626,6 +636,9 @@ void Map::_UpdateTypedObjectList(std::vector<T*>& list, uint32 const diff, bool
      {
-         for (uint32 i = 0; i < _updatableObjectList.size();)
+         for (std::size_t i = 0; i < list.size();)
          {
-+            if (i + 1 < _updatableObjectList.size())
-+                PrefetchForUpdate(_updatableObjectList[i + 1]);
++            if (i + 1 < list.size())
++                PrefetchForUpdate(list[i + 1]);
 +
-             WorldObject* obj = _updatableObjectList[i];
+             T* obj = list[i];
              if (!obj->IsInWorld())
              {
-@@ -571,6 +584,9 @@ void Map::UpdateNonPlayerObjects(uint32 const diff)
+@@ -649,6 +662,9 @@ void Map::_UpdateTypedObjectList(std::vector<T*>& list, uint32 const diff, bool
      {
-         for (uint32 i = 0; i < _updatableObjectList.size(); ++i)
+         for (std::size_t i = 0; i < list.size(); ++i)
          {
-+            if (i + 1 < _updatableObjectList.size())
-+                PrefetchForUpdate(_updatableObjectList[i + 1]);
++            if (i + 1 < list.size())
++                PrefetchForUpdate(list[i + 1]);
 +
-             WorldObject* obj = _updatableObjectList[i];
+             T* obj = list[i];
              if (!obj->IsInWorld())
                  continue;

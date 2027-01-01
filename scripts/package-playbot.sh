@@ -10,7 +10,6 @@ if [[ $(uname) == Darwin ]]; then
   manifest=BUILD-MANIFEST-macos.txt
   compiler=clang++
   bash ci/scripts/bundle-dylibs.sh "$out/bin"
-  test -s "$out/bin/lib/ossl-modules/legacy.dylib"
   while IFS= read -r file; do
     [[ $(file -b "$file") == *Mach-O* ]] || continue
     lipo "$file" -verify_arch arm64

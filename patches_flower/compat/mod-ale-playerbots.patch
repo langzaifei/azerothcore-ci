@@ -1,0 +1,67 @@
+diff --git a/src/LuaEngine/methods/Playerbots/PlayerBotAIMethods.h b/src/LuaEngine/methods/Playerbots/PlayerBotAIMethods.h
+index 538b7d5..b6e2f5a 100644
+--- a/src/LuaEngine/methods/Playerbots/PlayerBotAIMethods.h
++++ b/src/LuaEngine/methods/Playerbots/PlayerBotAIMethods.h
+@@ -1161,7 +1161,24 @@ namespace LuaPlayerBotAI
+      */
+     int FindAmmo(lua_State* L, PlayerbotAI* botAI)
+     {
+-        ALE::Push(L, botAI->FindAmmo());
++        Item* ammo = nullptr;
++        Player* bot = GetBotOrNull(botAI);
++        Item* weapon = bot ? bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_RANGED) : nullptr;
++        if (weapon)
++        {
++            uint32 const type = weapon->GetTemplate()->SubClass;
++            if (type == ITEM_SUBCLASS_WEAPON_GUN || type == ITEM_SUBCLASS_WEAPON_BOW || type == ITEM_SUBCLASS_WEAPON_CROSSBOW)
++            {
++                uint32 const required = type == ITEM_SUBCLASS_WEAPON_GUN ? ITEM_SUBCLASS_BULLET : ITEM_SUBCLASS_ARROW;
++                for (Item* item : botAI->GetInventoryItems())
++                    if (item->GetTemplate()->Class == ITEM_CLASS_PROJECTILE && item->GetTemplate()->SubClass == required)
++                    {
++                        ammo = item;
++                        break;
++                    }
++            }
++        }
++        ALE::Push(L, ammo);
+         return 1;
+     }
+
+@@ -1927,7 +1944,7 @@ namespace LuaPlayerBotAI
+         SpellInfo const* spellInfo = ALE::CHECKOBJ<SpellInfo>(L, 2);
+         uint32 dispelType = ALE::CHECKVAL<uint32>(L, 3);
+
+-        ALE::Push(L, botAI->canDispel(spellInfo, dispelType));
++        ALE::Push(L, spellInfo->Dispel == dispelType && botAI->canDispel(spellInfo));
+         return 1;
+     }
+
+diff --git a/src/LuaEngine/methods/Playerbots/RandomPlayerBotMgrMethods.h b/src/LuaEngine/methods/Playerbots/RandomPlayerBotMgrMethods.h
+index 07e8ad2..0724d43 100644
+--- a/src/LuaEngine/methods/Playerbots/RandomPlayerBotMgrMethods.h
++++ b/src/LuaEngine/methods/Playerbots/RandomPlayerBotMgrMethods.h
+@@ -10,6 +10,7 @@
+ #ifdef MOD_PLAYERBOTS
+ #include "PlayerbotAI.h"
+ #include "PlayerbotMgr.h"
++#include "PlayerbotsDatabase.h"
+ #include "RandomPlayerbotMgr.h"
+
+ namespace LuaRandomPlayerBotMgr
+@@ -596,11 +597,13 @@ namespace LuaRandomPlayerBotMgr
+      * @param uint8 accountType
+      * @return bool isAccountType
+      */
+-    int IsAccountType(lua_State* L, RandomPlayerbotMgr* mgr)
++    int IsAccountType(lua_State* L, RandomPlayerbotMgr* /*mgr*/)
+     {
+         uint32 accountId = ALE::CHECKVAL<uint32>(L, 2);
+         uint8 accountType = ALE::CHECKVAL<uint8>(L, 3);
+
+-        ALE::Push(L, mgr->IsAccountType(accountId, accountType));
++        QueryResult result = PlayerbotsDatabase.Query(
++            "SELECT 1 FROM playerbots_account_type WHERE account_id = {} AND account_type = {} LIMIT 1", accountId, accountType);
++        ALE::Push(L, bool(result));
+         return 1;
+     }

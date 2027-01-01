@@ -1,8 +1,8 @@
 diff --git a/src/server/game/Scripting/ScriptMgr.h b/src/server/game/Scripting/ScriptMgr.h
-index 217acd9..058c1be 100644
+index d76c552..5a2bb26 100644
 --- a/src/server/game/Scripting/ScriptMgr.h
 +++ b/src/server/game/Scripting/ScriptMgr.h
-@@ -783,6 +783,8 @@ public:
+@@ -793,6 +793,8 @@ public:
      // The actual list of scripts. This will be accessed concurrently, so it must not be modified
      // after server startup.
      static ScriptMap ScriptPointerList;
@@ -11,10 +11,10 @@ index 217acd9..058c1be 100644
      // After database load scripts
      static ScriptVector ALScripts;
      // The list of hook types with the list of enabled scripts for this specific hook.
-@@ -794,6 +796,14 @@ public:
+@@ -804,6 +806,14 @@ public:
          EnabledHooks.resize(totalAvailableHooks);
      }
- 
+
 +    static void SetScript(uint32 id, TScript* const script)
 +    {
 +        ScriptPointerList[id] = script;
@@ -26,42 +26,42 @@ index 217acd9..058c1be 100644
      static void AddScript(TScript* const script, std::vector<uint16> enabledHooks = {})
      {
          ASSERT(script);
-@@ -816,7 +826,7 @@ public:
+@@ -826,7 +836,7 @@ public:
                  EnabledHooks[v].emplace_back(script);
- 
+
              // We're dealing with a code-only script; just add it.
 -            ScriptPointerList[_scriptIdCounter++] = script;
 +            SetScript(_scriptIdCounter++, script);
              sScriptMgr->IncreaseScriptCount();
          }
      }
-@@ -869,7 +879,7 @@ public:
+@@ -879,7 +889,7 @@ public:
                      }
- 
+
                      // Assign new script!
 -                    ScriptPointerList[id] = script;
 +                    SetScript(id, script);
- 
+
                      // Increment script count only with new scripts
                      if (!oldScript)
-@@ -891,7 +901,7 @@ public:
+@@ -901,7 +911,7 @@ public:
                      EnabledHooks[v].emplace_back(script);
- 
+
                  // We're dealing with a code-only script; just add it.
 -                ScriptPointerList[_scriptIdCounter++] = script;
 +                SetScript(_scriptIdCounter++, script);
                  sScriptMgr->IncreaseScriptCount();
              }
          }
-@@ -906,6 +916,7 @@ public:
+@@ -916,6 +926,7 @@ public:
              delete script;
- 
+
          ScriptPointerList.clear();
 +        ScriptsById.clear();
- 
+
          for (auto& hookScripts : EnabledHooks)
              hookScripts.clear();
-@@ -914,11 +925,7 @@ public:
+@@ -924,11 +935,7 @@ public:
      // Gets a script by its ID (assigned by ObjectMgr).
      static TScript* GetScriptById(uint32 id)
      {
@@ -72,10 +72,10 @@ index 217acd9..058c1be 100644
 -        return nullptr;
 +        return id < ScriptsById.size() ? ScriptsById[id] : nullptr;
      }
- 
+
  private:
-@@ -948,6 +955,7 @@ private:
- 
+@@ -958,6 +965,7 @@ private:
+
  // Instantiate static members of ScriptRegistry.
  template<class TScript> std::map<uint32, TScript*> ScriptRegistry<TScript>::ScriptPointerList;
 +template<class TScript> std::vector<TScript*> ScriptRegistry<TScript>::ScriptsById;
@@ -89,7 +89,7 @@ index 8089597..b019929 100644
 @@ -52,15 +52,13 @@ inline T* GetReturnAIScript(std::function<T*(ScriptName*)> executeHook)
      return nullptr;
  }
- 
+
 -template<typename ScriptName>
 -inline void ExecuteScript(std::function<void(ScriptName*)> executeHook)
 +template<typename ScriptName, typename Hook>
@@ -106,79 +106,24 @@ index 8089597..b019929 100644
 +            executeHook(script);
      }
  }
- 
-diff --git a/src/server/game/Spells/Auras/SpellAuraEffects.cpp b/src/server/game/Spells/Auras/SpellAuraEffects.cpp
-index 24e2d29..7df15cb 100644
---- a/src/server/game/Spells/Auras/SpellAuraEffects.cpp
-+++ b/src/server/game/Spells/Auras/SpellAuraEffects.cpp
-@@ -632,6 +632,8 @@ void AuraEffect::CalculatePeriodic(Unit* caster, bool create, bool load)
-     if (!m_isPeriodic)
-         return;
- 
-+    GetBase()->SetHasPeriodicEffect();
-+
-     // Xinef: fix broken data in dbc
-     if (m_amplitude <= 0)
-         m_amplitude = 1000;
-diff --git a/src/server/game/Spells/Auras/SpellAuraEffects.h b/src/server/game/Spells/Auras/SpellAuraEffects.h
-index 0a419e5..99dccdc 100644
---- a/src/server/game/Spells/Auras/SpellAuraEffects.h
-+++ b/src/server/game/Spells/Auras/SpellAuraEffects.h
-@@ -90,7 +90,12 @@ public:
-     void ResetTicks() { m_tickNumber = 0; }
- 
-     bool IsPeriodic() const { return m_isPeriodic; }
--    void SetPeriodic(bool isPeriodic) { m_isPeriodic = isPeriodic; }
-+    void SetPeriodic(bool isPeriodic)
-+    {
-+        m_isPeriodic = isPeriodic;
-+        if (isPeriodic)
-+            GetBase()->SetHasPeriodicEffect();
-+    }
-     bool IsAffectedOnSpell(SpellInfo const* spell) const;
-     bool HasSpellClassMask() const;
- 
-diff --git a/src/server/game/Spells/Auras/SpellAuras.cpp b/src/server/game/Spells/Auras/SpellAuras.cpp
-index 4529e70..d0471af 100644
---- a/src/server/game/Spells/Auras/SpellAuras.cpp
-+++ b/src/server/game/Spells/Auras/SpellAuras.cpp
-@@ -847,9 +847,10 @@ void Aura::UpdateOwner(uint32 diff, WorldObject* owner)
-         m_updateTargetMapInterval -= diff;
- 
-     // update aura effects
--    for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
--        if (m_effects[i])
--            m_effects[i]->Update(diff, caster);
-+    if (m_hasPeriodicEffect)
-+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
-+            if (m_effects[i])
-+                m_effects[i]->Update(diff, caster);
- 
-     // remove spellmods after effects update
-     if (modSpell)
+
 diff --git a/src/server/game/Spells/Auras/SpellAuras.h b/src/server/game/Spells/Auras/SpellAuras.h
-index b13fde4..122ec9b 100644
+index 26f60de..b165c90 100644
 --- a/src/server/game/Spells/Auras/SpellAuras.h
 +++ b/src/server/game/Spells/Auras/SpellAuras.h
-@@ -176,8 +176,13 @@ public:
-     bool HasEffect(uint8 effIndex) const { return bool(GetEffect(effIndex)); }
-     bool HasEffectType(AuraType type) const;
+@@ -190,8 +190,14 @@ public:
      AuraEffect* GetEffect(uint8 effIndex) const { ASSERT (effIndex < MAX_SPELL_EFFECTS); return m_effects[effIndex]; }
-+    // Never cleared: true once an effect has been periodic, so a false value means every effect's Update does nothing.
-+    void SetHasPeriodicEffect() { m_hasPeriodicEffect = true; }
      void PrefetchEffects() const
      {
-+        if (!m_hasPeriodicEffect)
+-        for (AuraEffect const* effect : m_effects)
++        if (!PeriodicEffectMask)
 +            return;
 +
-         for (AuraEffect const* effect : m_effects)
++        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
          {
++            if (!(PeriodicEffectMask & (uint8(1) << i)))
++                continue;
++            AuraEffect const* effect = m_effects[i];
              __builtin_prefetch(effect);
-@@ -279,6 +284,7 @@ protected:
-     uint8 const m_casterLevel;                          // Aura level (store caster level for correct show level dep amount)
-     uint8 m_procCharges;                                // Aura charges (0 for infinite)
-     uint8 m_stackAmount;                                // Aura stack amount
-+    bool m_hasPeriodicEffect{false};
- 
-     AuraEffect* m_effects[3];
-     ApplicationMap m_applications;
+             __builtin_prefetch(reinterpret_cast<char const*>(effect) + 64);
+         }

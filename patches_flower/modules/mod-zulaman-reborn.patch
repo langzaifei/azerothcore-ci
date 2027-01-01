@@ -1611,7 +1611,7 @@ diff --git a/src/ZA25Entrance.cpp b/src/ZA25Entrance.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/ZA25Entrance.cpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,141 @@
 +#include "ZA25Entrance.h"
 +#include "ZA25.h"
 +#include "AreaTriggerScript.h"
@@ -1625,6 +1625,7 @@ new file mode 100644
 +#include "Player.h"
 +#include "ScriptedGossip.h"
 +#include "World.h"
++#include "WorldConfig.h"
 +#include "WorldSession.h"
 +#ifdef ZA25_WITH_PLAYERBOTS
 +#include "PlayerbotMgr.h"

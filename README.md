@@ -26,7 +26,7 @@ bin/worldserver --version
 
 已安装并登录 GitHub CLI 时，也可以在仓库根目录执行 `scripts/install-artifact.sh <新目录> [macos-标签]`。省略标签时选择最近的 Mac 完整版。
 
-压缩包包含 `bin/lib/` 动态库、OpenSSL legacy provider、`etc/` 配置模板和 `sql-source/`。数据库服务、游戏数据及正式服配置需单独准备。首次安装请把 `.conf.dist` 复制为 `.conf`，设置本机数据库连接、两端的 `SourceDirectory` 和 World 的 `DataDir`。升级前先停服并备份数据库和配置，保留原有 `.conf` 文件。
+压缩包包含 `bin/lib/` 动态库、`etc/` 配置模板和 `sql-source/`。数据库服务、游戏数据及正式服配置需单独准备。首次安装请把 `.conf.dist` 复制为 `.conf`，设置本机数据库连接、两端的 `SourceDirectory` 和 World 的 `DataDir`。升级前先停服并备份数据库和配置，保留原有 `.conf` 文件。
 
 ## 祖阿曼再临数据库
 
@@ -34,23 +34,13 @@ Linux 和 Mac 都通过 AzerothCore 世界库更新器安装和升级。设置 `
 
 ## Patches
 
-`patches/` holds the changes that are not upstream yet. Each one is applied with
-`git apply` against a fresh checkout, so a patch that stops applying fails the
-build instead of being silently skipped.
+Both builds apply patches in order to a fresh checkout. A conflict stops the build and reports the patch path and upstream revision in Actions.
 
-- `0001-gameeventmgr-27275.patch` — re-resolves each creature by GUID while
-  walking the map's object store during a game event, instead of holding
-  pointers that a `SMART_EVENT_GAME_EVENT_START` script can invalidate.
-  Upstream: azerothcore/azerothcore-wotlk#27291 (issue),
-  azerothcore/azerothcore-wotlk#27275 (closed PR).
+The January refresh targets Playerbot `9e84b9c7df33` and mod-playerbots `a6b6624f41ae`. The core now handles game event GUID snapshots (0001), sparse aura storage (0027), SmartAI event masks (0045), corpse loot cleanup (0048) and queued cast timing (0049). The local patches for those features have been retired. The two workflows still resolve the upstream branches on each run.
 
-- `0002-config-and-openssl-paths-relative.patch` — makes the binaries independent
-  of where they were built. Module configs are read from `modules/` next to the
-  main config file (`-c`), not from the compiled-in `_CONF_DIR`; and on macOS
-  OpenSSL's provider search path is set to `<bin>/lib/ossl-modules`, where the
-  legacy provider (RC4) is bundled, instead of a Homebrew Cellar path that
-  disappears on `brew upgrade openssl@3`. Without this the payload only runs
-  when it is installed at exactly the prefix it was built for.
+`patches_flower/compat/` adapts ALE to the available movement and summon interfaces and keeps the Lua methods `FindAmmo`, `CanDispel` and `IsAccountType` available after the Playerbots API changes. The build manifest lists the compatibility patches applied.
+
+- `0002-config-and-openssl-paths-relative.patch` — Module configurations are resolved relative to the main configuration passed with `-c`. Current Playerbot builds use the default OpenSSL provider.
 - `0004-desolace-caravan-refollow.patch` — the Gizelton Caravan escorts (quests 5821
   and 5943) failed because the summoned Rigger and kodos stop following Cork after
   they fight: they are plain summons without an owner, so evading sends them to a
@@ -119,49 +109,32 @@ build instead of being silently skipped.
   when `m_Socket` is set, which is the same check `SendPacket` uses. The packet, the `OnPacketSent` hook
   and the timer are unchanged, and sessions with a socket behave exactly as before. Same code on
   AzerothCore master; no upstream issue.
-- `0027-unit-aura-lists-by-type-compact.patch` — `Unit::m_modAuras` held 317 `std::vector` headers, 7608 of the
-  11,528 bytes of a `Creature`, whose block was 12,288 bytes. A unit uses a handful of those types. The array is now a
-  bitmask of non-empty types plus blocks of eight lists, allocated on first use, so `sizeof(Creature)` is 3968 and the
-  block 4096. An empty type answers from the mask with no second load. Lists never move or shrink away, because callers
-  hold references across aura removal. `Has` rejects values outside the enum, since conditions and spell misc values
-  pass unchecked data. Rejected: a dense list indexed by popcount, because inserting a type shifts it under readers on
-  other map threads; an array of pointers, which saves 5120 bytes per creature against 8192.
-- `0028-script-stacks-as-vectors.patch` — `SmartScript::executionStack` and `AuraScript::m_scriptStates` were libc++
-  deques, which keep a 4096-byte block once used (46,624 such blocks, 182 MiB). Both are stacks whose elements are
-  copied out before the pop and never referenced across a push.
+- `0028-script-stacks-as-vectors.patch` — Use a vector for `AuraScript`’s state stack. Upstream already uses a vector for `SmartScript::executionStack`.
 - `0029-random-movement-local-path-generator.patch` — `RandomMovementGenerator` kept a 1792-byte `PathGenerator` per
   creature (57,068 blocks, 97.5 MiB) that one branch of `_setRandomLocation` uses and clears before each use. It is now
   a local variable there.
-- `0030-map-update-prefetch-next-object.patch` — `Map::UpdateNonPlayerObjects` walks pointers to objects scattered far
-  beyond hardware prefetch (79% of address gaps exceed 64 MiB). It now prefetches the next object's hot 128-byte
-  lines, taken from a field-level profile and the layout after 0027.
+- `0030-map-update-prefetch-next-object.patch` — Prefetch the next object in each typed map update list. Both the normal and recheck loops preserve the core’s update order.
 - `0031-aura-target-map-owner-fast-path.patch` — `Aura::UpdateTargetMap` runs twice a second for every aura and built a
   `std::map` and a `std::list` each time, about 8% of `Map::Update` at 1000 bots. For a unit aura with no area effect,
   one application on its owner, a matching effect mask and `CanBeAppliedOn` true, the rest of the function registers,
   removes and applies nothing, so it now returns there. Paladin auras keep the full path for their dominance check.
-- `0032-prefetch-auras-and-update-fields.patch` — single loads that miss the cache led the profile after 0030: `IsRemoved` on
-  the next aura (4.6% of `Map::Update`) and `m_periodicTimer` on its effects (3.9%). `_UpdateSpells` and
-  `Aura::UpdateOwner` now prefetch them. The map update prefetches two objects ahead, so it can read the next object's
-  pointer to its separate block of update fields and prefetch that as well.
+- `0032-prefetch-auras-and-update-fields.patch` — Prefetch object headers two positions ahead and update fields one position ahead in the typed map update loops.
 - `0033-ai-relocation-prefetch.patch` — `AIRelocationNotifier` is about 20% of `Map::Update`, walking every creature in the
   visited cells and missing on each field its checks read in turn. The walk now fetches those lines of the next creature
   side by side, and for the current one the update fields and AI object its header points to. No check changes. Rejected:
   skipping pairs beyond sight range first. A bound that does not read the target's size, or skip the always-visible and
   `CanSeeAlways` tests that precede the distance test, changes who sees whom, and an exact form still pays for those reads.
 - `0034-random-movement-inline-point-lists.patch` — `RandomMovementGenerator` kept 13 `std::vector<uint8>` of valid wander points, 13 more heap blocks for each of about 56,000 wandering creatures. They become one inline struct with the same `urand` and the same erase order, so the wander sequence is unchanged. The generator moves from the 448-byte to the 320-byte size class.
-- `0035-update-pipeline-prefetch.patch` — After 0030, 0032 and 0033, `sample` still put four single offsets at 18% of busy time: the first reads of the AI object, the motion master and generator, the first SmartScript event and the first aura's effects, each a separate heap block. Each block's address sits in the previous one, so `Map::UpdateNonPlayerObjects` now fetches in stages: four objects ahead the creature lines (now also position, unit state, script and respawn lines), three ahead the blocks it points to, two ahead what those point to, one ahead the aura effects. `UnitAI::PrefetchForUpdate` is a new no-op virtual that `SmartAI` overrides for its events; it is called only with the same `IsAIEnabled` guard as `UpdateAI`. Reads and prefetches only: no state, order or result changes, and a moved field only makes its prefetch useless. Sorting the update list by type would avoid the mispredicted `Update` call as well, but changes update order, so it was not done.
+- `0035-update-pipeline-prefetch.patch` — Stage the prefetch of creature AI, movement, SmartAI events and aura effects. Both stack and heap snapshots use the same lookahead in `Unit::_UpdateSpells`.
 - `0036-spline-orientation-repeat.patch` — `MoveSpline::ComputePosition` ran `atan2f` on the spline derivative every tick, 4.4% of on-CPU samples. On a linear segment the derivative is constant, so the same two floats repeat. The last result is kept with the exact input bits (bits, so `+0` and `-0` stay distinct and a NaN never matches a stale entry by value); the zero-initialized entry is valid because `atan2(+0, +0)` is `+0`. The value returned is what `atan2f` returned for those bits, so nothing else changes.
 - `0037-player-map-find-rwlock.patch` — libc++'s `std::shared_mutex` takes an internal mutex twice per read, and `HashMapHolder<Player>::Find` runs for every aura whose caster is a player, on all map threads: about 2% of on-CPU samples, some of it sleeping in `__psynch_mutexwait`. `Find` now takes a `pthread_rwlock_t`, whose readers do not exclude each other. `Insert` and `Remove` hold both locks, `GetLock()` first; every other reader still uses `GetLock()`, so no other file changes. The new lock is constant-initialized with no destructor, which keeps the late shutdown lookups described in that file safe.
-- `0038-script-dispatch-and-periodic-flag.patch` — Two per-tick costs that do nothing useful. `sample` put about 3.4% of busy time in `ScriptRegistry::GetScriptById`, a `std::map` walk for every creature and game object on every update, plus 2.4% around the `std::function` and map walk of `ExecuteScript<AllCreatureScript>`. `ScriptsById` now holds the same scripts by id, written at the same three sites and cleared at the same site as `ScriptPointerList`; a missing id still gives `nullptr` and the walk keeps ascending id order. `Aura::UpdateOwner` also spent about 4% on `AuraEffect::Update` calls, which do nothing unless `m_isPeriodic` is set. `Aura::m_hasPeriodicEffect` is set wherever `m_isPeriodic` can become true (`CalculatePeriodic` after its script hook, `SetPeriodic(true)`) and never cleared, so a false value proves every call would have been a no-op; the same flag gates `PrefetchEffects`. The byte sits in padding, `sizeof(Aura)` stays 200.
+- `0038-script-dispatch-and-periodic-flag.patch` — Index scripts by ID for lookups and ordered dispatch. Use the core’s `PeriodicEffectMask` to prefetch only periodic effects.
 - `0039-navmesh-trim-unused-links.patch` — A navmesh tile's file reserves one `dtLink` per polygon edge plus two per portal, but a wall edge never takes a link: 37% of all edges are walls, so 661 MiB of links across all tiles use 404 MiB. `MMapMgr::LoadTile` now moves each tile to a buffer with `internal edges + 4 x portal edges` slots (`connectExtLinks` allocates at most 4 per portal edge), capped at the file's count; a tile with off-mesh connections, a bad header or an unexpected layout stays as read. The allocator takes slots in the same order, so no link moves. Checked by loading every tile as read and trimmed, in three load orders (file order, shuffled, a shuffled half), and comparing every section and every link chain: no difference. A regenerated navmesh that adds off-mesh connections could land more links on a neighbour tile than this bound, so that check must be rerun then.
 - `0040-vmap-compact-query-triangles.patch` — For a loaded model the server only runs ray and location queries. `GroupModel::CompactForQueries` stores triangles in BIH leaf order with 16-bit indices (no group reaches 65536 vertices), and drops the BIH's index array since a leaf's position now is the triangle index. The same triangle is tested at the same step of the traversal, so results are unchanged. A group that does not fit stays as read. Only the server turns this on (`WorldModelStore::SetCompactModels`), because the map tools read meshes back in file order. Checked over all 7086 models with 5.6M rays and 2.8M location queries against an uncompacted copy: bit-identical distances; a deliberately wrong order gave 453176 differences, so the check can fail.
 - `0042-locale-load-only-option.patch` — `Locale.LoadOnly`, default empty, keeps every locale as before. Set to `zhCN`, `AddLocaleString` (the single writer of all locale stores checked here) stores only that locale and enUS, which saves most of about 295 MiB. **This changes behavior when set:** clients of a dropped locale see English text, and chat links carrying a name in a dropped locale can fail validation. It is opt-in for that reason. All readers bounds-check the vector, so a missing locale falls back to the default text. An unknown locale name logs an error and keeps all locales.
 - `0043-small-block-pool.patch` — Replaces global `operator new` and `delete` in worldserver on macOS for blocks up to 256 bytes. xzone malloc splits its partial chunk lists per CPU cluster under contention, and free slots then pile up on a list other clusters cannot use. Here a per-thread cache exchanges batches through a shared list, new memory comes in 64 KiB slabs, blocks are zeroed on free and use xzone's size classes. Blocks idle for two 5-minute periods go cold, and a slab with only cold blocks goes back to the system. Everything else goes to `malloc` from one call, in a function that is never inlined: xzone malloc types an untyped allocation by its caller's return address and keeps each type in its own bucket, so a creature made at grid load and one made at respawn would land in two buckets, and the slots dead grid creatures leave would only be reused by later grid loads. `scripts/check-0043.sh` runs on the built worldserver and fails the build if that function was inlined, cloned or tail-calls `malloc`. `AC_SMALL_BLOCK_POOL=0` in the environment turns the pool off, needed for `MallocStackLogging`. Sanitizer builds keep the system allocator.
 - `0044-random-movement-keep-path-filter.patch` — Corrects `0029`. The `PathGenerator` built per path started with a fresh filter, while the old member kept its filter for the life of the movement generator, with `UpdateFilter` adding what the creature stood in. The generator now saves the flags and restores them for the next path.
-- `0045-smart-event-type-set.patch` — `SmartScript::ProcessEventsFor` walked a script's whole event list for every hook, whether or not the script had an event of that type. Each script now keeps the set of event types in its list, filled by `AppendEvent`, the only writer, and the walk is skipped for a type the script does not have. The list only grows and an event's type never changes once added, so the set is exact and nothing that ran before is skipped. The game event scan, which calls every SmartAI creature and gameobject in the world on each game event start and stop, spent a third of its time in that walk. `scripts/check-0045.sh` runs after the patches and fails the build if anything else writes `mEvents` or the number of `event.type` assignments in `SmartScript` changes.
-- `0046-game-event-hook-prefetch.patch` — After 0045 the game event scan spends most of the time it does not spend walking the object store waiting on cache misses: the store entry of each creature or gameobject, the object, then its AI. The snapshot of guids the scan already takes now also keeps, for each guid, where the store holds its entry and the object's address, read from the entry the snapshot copies the guid from. The visit loop prefetches the entry twelve steps ahead and the fields its checks read eight steps ahead from those addresses, and the AI four steps ahead through a fresh lookup that by then hits the cache. The addresses are only prefetched, never read through, so a stale one costs nothing; the loop still looks every object up in the store, and what is called, and in which order, is unchanged. A first version looked the objects ahead up in the store instead, which moved the wait from the AI call into those lookups.
-- `0048-group-roll-clears-corpse-sparkle.patch` — adapted from azerothcore/azerothcore-wotlk#28386 (`a246eb27976e`, closed without merging). A corpse's sparkle (`UNIT_DYNFLAG_LOOTABLE`) is only cleared by `DoLootRelease`, and `Group::CountTheRoll` only finished chests when a roll took the last item, so a corpse whose last item was rolled after every loot window had closed kept sparkling (and, from the code, stayed unskinnable) until someone opened and closed it again. The roll now marks the loot, and the corpse's next update closes any open loot windows and does what the release would have done: `AllLootRemovedFromCorpse`, flag removed, loot cleared. Corpses with gold or items left are unchanged. `CountTheRoll` sets the flag alongside the loot fields it already writes (`is_looted`, `unlootedCount`). The core now defers timed-out rolls (#28697), and module patch `0014` routes bot votes through the world thread during parallel map updates. Retire this patch when the fork handles the last roll on a corpse.
-- `0049-queued-cast-gcd.patch` — the five server files from Andrew's [AzerothCore #28843](https://github.com/azerothcore/azerothcore-wotlk/pull/28843) (`1ecb4da5569d`). A queued, non-triggered player cast starts its global cooldown at the previous expiry for that GCD category if it fell between enqueue and replay and is within `SpellQueue.Window` of replay. Otherwise the GCD starts at replay. This prevents successive updates from adding their pickup delay to the next GCD. Individual spell cooldowns and queue admission are unchanged. `test-staging` already contains the fix at `adccd9183360`. Drop this patch once `Playerbot` carries it.
+- `0046-game-event-hook-prefetch.patch` — Keep the core’s GUID lookup before dispatching AI hooks. The snapshot also stores address hints for prefetching upcoming objects and their AI.
 - `module/0003-playerbots-water-breathing.patch` — a bot that is under water without a
   water-breathing aura casts spell 5697 (Unending Breath) on itself, so bots that
   follow their master into deep water no longer drown. Touches the module

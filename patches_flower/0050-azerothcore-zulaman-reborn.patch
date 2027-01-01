@@ -1,24 +1,19 @@
-Subject: [ZA10] AzerothCore 内核
-
-SmartScript 扩展英雄事件与骑兵坐骑。Spell 限定 42384、43267 的分摊和命中。
-只有纳洛拉克 42384 在结算时强制双坦，分摊条件见 src/ZA10Tanks.h。
-Apply in the AzerothCore checkout. Requires mod-zulaman-reborn.
-
 diff --git a/src/server/game/AI/SmartScripts/SmartScript.cpp b/src/server/game/AI/SmartScripts/SmartScript.cpp
+index 804a7da..7eb076e 100644
 --- a/src/server/game/AI/SmartScripts/SmartScript.cpp
 +++ b/src/server/game/AI/SmartScripts/SmartScript.cpp
 @@ -16,6 +16,7 @@
   */
- 
+
  #include "SmartScript.h"
 +#include "ZA25.h"
  #include "Cell.h"
  #include "CellImpl.h"
  #include "ChatTextBuilder.h"
-@@ -129,6 +130,19 @@
+@@ -153,6 +154,19 @@ bool SmartScript::IsSmart(bool silent) const
      return false;
  }
- 
+
 +// The 10H difficulty template lacks the original template's mount addon.
 +// Keep SmartAI's existing 30% summon and linked SMART_ACTION_DISMOUNT.
 +static void RebornMountWarbringer(Creature* rider)
@@ -35,28 +30,35 @@ diff --git a/src/server/game/AI/SmartScripts/SmartScript.cpp b/src/server/game/A
  void SmartScript::OnReset()
  {
      // xinef: check if we allow phase reset
-@@ -150,6 +164,7 @@
-             mEventSortingRequired = true;
+@@ -176,6 +190,7 @@ void SmartScript::OnReset()
          }
      }
+     _hasPendingEventTimers = true;
 +    RebornMountWarbringer(me);
      ProcessEventsFor(SMART_EVENT_RESET);
      mLastInvoker.Clear();
      mCounterList.clear();
-@@ -777,2 +792,5 @@
+@@ -804,6 +819,9 @@ void SmartScript::ProcessAction(SmartScriptHolder& e, Unit* unit, uint32 var0, u
+                     }
+
                      SpellCastResult result = me->CastSpell(target->ToUnit(), e.action.cast.spell, triggerFlags);
 +                    if (me->GetEntry() == 23580 && ZA25::Active(me) && e.action.cast.spell == 42496)
 +                        LOG_INFO("server.za25", "ZA10 roar: instance={} spawn={} self={} result={}",
 +                            me->GetInstanceId(), me->GetSpawnId(), target == me, uint32(result));
                      bool spellCastFailed = (result != SPELL_CAST_OK && result != SPELL_FAILED_SPELL_IN_PROGRESS);
-@@ -5425,6 +5443,20 @@
+
+                     if (e.action.cast.castFlags & SMARTCAST_COMBAT_MOVE)
+@@ -5552,7 +5570,26 @@ void SmartScript::GetScript()
              usingEntryScript = true;
          }
- 
+
+-        FillScript(*e, me, nullptr);
 +        // Only this spawn's private copy. Never change the global SmartAI cache or GUID scripts.
 +        if (usingEntryScript && ZA25::Active(me) && me->GetCreatureTemplate() &&
 +            me->GetCreatureTemplate()->Entry == 900000u + me->GetEntry())
-+            for (auto& event : e)
++        {
++            SmartAIEventList events = *e;
++            for (auto& event : events)
 +            {
 +                if ((event.event.event_flags & SMART_EVENT_FLAG_DIFFICULTY_ALL) == SMART_EVENT_FLAG_DIFFICULTY_0)
 +                    event.event.event_flags |= SMART_EVENT_FLAG_DIFFICULTY_2;
@@ -67,33 +69,38 @@ diff --git a/src/server/game/AI/SmartScripts/SmartScript.cpp b/src/server/game/A
 +                    event.target.type = SMART_TARGET_SELF;
 +            }
 +
-         FillScript(e, me, nullptr);
- 
++            FillScript(events, me, nullptr);
++        }
++        else
++            FillScript(*e, me, nullptr);
+
          if (!usingEntryScript)
-@@ -5491,6 +5523,7 @@
-     for (SmartScriptHolder& event : mEvents)
+         {
+@@ -5620,6 +5657,7 @@ void SmartScript::OnInitialize(WorldObject* obj, AreaTrigger const* at)
          InitTimer(event);//calculate timers for first time use
- 
+
+     _hasPendingEventTimers = true;
 +    RebornMountWarbringer(me);
      ProcessEventsFor(SMART_EVENT_AI_INIT);
      InstallEvents();
      ProcessEventsFor(SMART_EVENT_JUST_CREATED);
 diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index 620436e..8c2c38e 100644
 --- a/src/server/game/Spells/Spell.cpp
 +++ b/src/server/game/Spells/Spell.cpp
 @@ -16,6 +16,8 @@
   */
- 
+
  #include "Spell.h"
 +#include "ZA25.h"
 +#include "ZA10Tanks.h"
  #include "ArenaSpectator.h"
  #include "BattlefieldMgr.h"
  #include "Battleground.h"
-@@ -963,6 +965,31 @@
+@@ -1100,6 +1102,31 @@ void Spell::SelectSpellTargets()
          }
      }
- 
+
 +    // Avoidance cannot cancel the two-tank check. Resolve failure at impact,
 +    // after the cast succeeds, never during target selection.
 +    if (((m_spellInfo->Id == 42384 && m_caster->GetEntry() == 23576) ||
@@ -122,10 +129,10 @@ diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
      if (uint64 dstDelay = CalculateDelayMomentForDst())
          m_delayMoment = dstDelay;
  }
-@@ -2277,6 +2304,24 @@
+@@ -2436,6 +2463,24 @@ void Spell::SearchChainTargets(std::list<WorldObject*>& targets, uint32 chainTar
      SearchAreaTargets(tempTargets, searchRadius, chainSource, m_caster, objectType, selectType, condList, Acore::WorldObjectSpellAreaTargetSearchReason::Chain);
      tempTargets.remove(target);
- 
+
 +    // Keep the native chain, split and mitigation. Narrow the list of possible
 +    // second targets for the two ZA10 cleaves.
 +    if (((m_spellInfo->Id == 42384 && m_caster->GetEntry() == 23576) ||
@@ -147,7 +154,7 @@ diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
      // remove targets which are always invalid for chain spells
      // for some spells allow only chain targets in front of caster (swipe for example)
      if (!isBouncingFar)
-@@ -4352,6 +4397,43 @@
+@@ -4594,6 +4639,43 @@ void Spell::handle_immediate()
          m_spellAura->SetDuration(m_channeledDuration);
      }
 
@@ -192,9 +199,12 @@ diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
          DoAllEffectOnTarget(&(*ihit));
 
 diff --git a/src/server/apps/worldserver/Main.cpp b/src/server/apps/worldserver/Main.cpp
+index ba97231..1578129 100644
 --- a/src/server/apps/worldserver/Main.cpp
 +++ b/src/server/apps/worldserver/Main.cpp
-@@ -449,5 +449,16 @@ bool StartDB()
+@@ -529,7 +529,18 @@ bool StartDB()
+     MySQL::Library_Init();
+
      // Load databases
 -    DatabaseLoader loader("server.worldserver", DatabaseLoader::DATABASE_MASK_ALL, AC_MODULES_LIST);
 +    // Module configs are already loaded. Exclude only the disabled raid from

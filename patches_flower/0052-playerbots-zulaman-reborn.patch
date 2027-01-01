@@ -1,44 +1,30 @@
-Subject: [ZA10] Playerbots AI
-
-优化风暴集合、炸弹避让、宁神射击、分散、治疗、驱散和劫持者集火。
-仅静态启用 mod-playerbots 时加载，新增策略以 ZA25::Active(bot) 为条件。
-Apply in mod-playerbots. Requires mod-zulaman-reborn.
-
 diff --git a/src/Ai/Raid/ZA/ZAActions.cpp b/src/Ai/Raid/ZA/ZAActions.cpp
+index 7b89481..ae4b0c7 100644
 --- a/src/Ai/Raid/ZA/ZAActions.cpp
 +++ b/src/Ai/Raid/ZA/ZAActions.cpp
 @@ -5,6 +5,8 @@
   */
- 
+
  #include "ZAActions.h"
 +#include "ZA25.h"
 +
  #include "EncounterHelpers.h"
+ #include "ObjectAccessor.h"
  #include "Playerbots.h"
- #include "RtiTargetValue.h"
-@@ -130,7 +132,10 @@
- 
-     bot->CastStop();
+@@ -147,7 +149,10 @@ bool AkilzonMoveToEyeOfTheStormAction::Execute(Event /*event*/)
+
+     bot->InterruptSpell(CURRENT_CHANNELED_SPELL);
      return MoveTo(
--        ZA_MAP_ID, target->GetPositionX(), target->GetPositionY(), bot->GetPositionZ(),
-+        ZA_MAP_ID,
+-        MAP_ZUL_AMAN, target->GetPositionX(), target->GetPositionY(), bot->GetPositionZ(),
++        MAP_ZUL_AMAN,
 +        target->GetPositionX() + (ZA25::Active(bot) ? 1.8f * std::cos(bot->GetSubGroup() * 3.141593f) : 0.0f),
 +        target->GetPositionY() + (ZA25::Active(bot) ? 1.8f * std::sin(bot->GetSubGroup() * 3.141593f) : 0.0f),
 +        bot->GetPositionZ(),
          false, false, false, false, MovementPriority::MOVEMENT_FORCED, true, false);
  }
- 
-@@ -194,7 +199,7 @@
-     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-     {
-         Player* member = ref->GetSource();
--        if (!member || member->GetMapId() != ZA_MAP_ID || !PlayerbotAI::IsRanged(member))
-+        if (!member || member->GetMapId() != ZA_MAP_ID || (ZA25::Active(bot) && !member->IsInMap(bot)) || !PlayerbotAI::IsRanged(member))
-             continue;
- 
-         rangedMembers.push_back(member);
-@@ -301,6 +306,14 @@
- 
+
+@@ -308,6 +313,14 @@ bool HalazziFirstAssistTankAttackSpiritLynxAction::Execute(Event event)
+
  bool HalazziDpsAttackTotemAndBossAction::Execute(Event /*event*/)
  {
 +    // Prefer a real Tranquilizing Shot before swapping to a totem. Respect the
@@ -50,19 +36,17 @@ diff --git a/src/Ai/Raid/ZA/ZAActions.cpp b/src/Ai/Raid/ZA/ZAActions.cpp
 +                return true;
 +
      // Target priority 1: Corrupted Lightning Totems
-     if (Creature* totem = bot->FindNearestCreature(
-             Id(ZaNpcs::NPC_CORRUPTED_LIGHTNING_TOTEM), ZA_CREATURE_SEARCH_RADIUS))
-@@ -382,10 +395,20 @@
+     if (Creature* totem = GetNearestCorruptedLightningTotem(bot))
+     {
+@@ -387,10 +400,20 @@ bool ZuljinMassDispelCreepingParalysisAction::Execute(Event /*event*/)
  bool ZuljinPositionRangedForCyclonesAction::Execute(Event /*event*/)
  {
      size_t slotIndex;
 -    if (!GetZuljinSpreadSlotIndex(bot, ZULJIN_SPREAD_POSITIONS.size(), slotIndex))
--        return false;
--
--    Position const& position = ZULJIN_SPREAD_POSITIONS[slotIndex];
 +    if (!GetZuljinSpreadSlotIndex(bot, ZA25::Active(bot) ? 10u : ZULJIN_SPREAD_POSITIONS.size(), slotIndex))
-+        return false;
-+
+         return false;
+
+-    Position const& position = ZULJIN_SPREAD_POSITIONS[slotIndex];
 +    Position position;
 +    if (ZA25::Active(bot))
 +    {
@@ -74,22 +58,23 @@ diff --git a/src/Ai/Raid/ZA/ZAActions.cpp b/src/Ai/Raid/ZA/ZAActions.cpp
 +    }
 +    else
 +        position.Relocate(ZULJIN_SPREAD_POSITIONS[slotIndex]);
- 
-     constexpr float arrivalDist = 2.0f;
+
      float moveX;
+     float moveY;
 diff --git a/src/Ai/Raid/ZA/ZAHelpers.cpp b/src/Ai/Raid/ZA/ZAHelpers.cpp
+index 7592320..595b074 100644
 --- a/src/Ai/Raid/ZA/ZAHelpers.cpp
 +++ b/src/Ai/Raid/ZA/ZAHelpers.cpp
 @@ -5,6 +5,8 @@
   */
- 
+
  #include "ZAHelpers.h"
 +#include "ZA25.h"
 +
  #include "EncounterHelpers.h"
+ #include "ObjectAccessor.h"
  #include "Playerbots.h"
- #include <algorithm>
-@@ -205,7 +207,9 @@
+@@ -266,7 +268,9 @@ bool FindSafeStepInJanalaiZone(
          float const distance = ring * distanceStep;
          for (uint8 i = 0; i < angleCount; ++i)
          {
@@ -99,19 +84,10 @@ diff --git a/src/Ai/Raid/ZA/ZAHelpers.cpp b/src/Ai/Raid/ZA/ZAHelpers.cpp
 +            float const angle = ((i + start) % angleCount) * angleStep;
              float const x = bot->GetPositionX() + distance * std::cos(angle);
              float const y = bot->GetPositionY() + distance * std::sin(angle);
- 
-@@ -265,7 +269,7 @@
-     for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
-     {
-         Player* member = ref->GetSource();
--        if (!member || member->GetMapId() != ZA_MAP_ID || !PlayerbotAI::IsRanged(member))
-+        if (!member || member->GetMapId() != ZA_MAP_ID || (ZA25::Active(bot) && !member->IsInMap(bot)) || !PlayerbotAI::IsRanged(member))
+
+@@ -476,6 +480,15 @@ Player* GetZuljinCreepingParalysisDispelTarget(Player* bot)
              continue;
- 
-         if (PlayerbotAI::IsHeal(member))
-@@ -307,6 +311,15 @@
-             continue;
- 
+
          float distance = bot->GetExactDist(member);
 +        if (ZA25::Active(bot))
 +        {
@@ -126,18 +102,19 @@ diff --git a/src/Ai/Raid/ZA/ZAHelpers.cpp b/src/Ai/Raid/ZA/ZAHelpers.cpp
          {
              closestTarget = member;
 diff --git a/src/Ai/Base/Value/PartyMemberToHeal.cpp b/src/Ai/Base/Value/PartyMemberToHeal.cpp
+index ab5a7d7..ad11b3a 100644
 --- a/src/Ai/Base/Value/PartyMemberToHeal.cpp
 +++ b/src/Ai/Base/Value/PartyMemberToHeal.cpp
 @@ -5,6 +5,8 @@
   */
- 
+
  #include "PartyMemberToHeal.h"
 +#include "ZA25.h"
 +
  #include "BattlegroundEY.h"
  #include "BattlegroundWS.h"
  #include "Playerbots.h"
-@@ -114,6 +116,17 @@
+@@ -114,6 +116,17 @@ Unit* PartyMemberToHeal::Calculate()
                  {
                      probeValue = health + player->GetDistance2d(bot) / 10.0f;
                  }
@@ -156,20 +133,21 @@ diff --git a/src/Ai/Base/Value/PartyMemberToHeal.cpp b/src/Ai/Base/Value/PartyMe
                  if (!carrierGuid.IsEmpty() && player->GetGUID() == carrierGuid &&
                      player->GetHealthPct() < sPlayerbotAIConfig.MediumHealth &&
 diff --git a/src/Ai/Base/Value/PartyMemberToDispel.cpp b/src/Ai/Base/Value/PartyMemberToDispel.cpp
+index b8b2c56..4d4d506 100644
 --- a/src/Ai/Base/Value/PartyMemberToDispel.cpp
 +++ b/src/Ai/Base/Value/PartyMemberToDispel.cpp
 @@ -5,6 +5,7 @@
   */
- 
+
  #include "PartyMemberToDispel.h"
 +#include "ZA25.h"
  #include "PlayerbotAI.h"
  #include "Playerbots.h"
  #include "SpellMgr.h"
-@@ -62,6 +63,22 @@
+@@ -62,6 +63,22 @@ Unit* PartyMemberToDispel::Calculate()
                                                          spellInfo->GetMaxRange(false, bot)};
      }
- 
+
 +    if (dispelType == DISPEL_MAGIC && ZA25::Active(bot))
 +    {
 +        // A second pass preserves normal selection when no eligible Flame Shock exists.
@@ -190,9 +168,11 @@ diff --git a/src/Ai/Base/Value/PartyMemberToDispel.cpp b/src/Ai/Base/Value/Party
      return FindPartyMember(predicate);
  }
 diff --git a/src/Ai/Base/Value/DpsTargetValue.cpp b/src/Ai/Base/Value/DpsTargetValue.cpp
+index e9d0062..45766e4 100644
 --- a/src/Ai/Base/Value/DpsTargetValue.cpp
 +++ b/src/Ai/Base/Value/DpsTargetValue.cpp
-@@ -9,4 +9,16 @@
+@@ -8,6 +8,18 @@
+ #include "PlayerbotAIConfig.h"
  #include "Playerbots.h"
  #include "Strategy.h"
 +#include "ZA25.h"
@@ -207,20 +187,24 @@ diff --git a/src/Ai/Base/Value/DpsTargetValue.cpp b/src/Ai/Base/Value/DpsTargetV
 +        return nullptr;
 +    return PlayerbotAI::IsRanged(bot) || bot->IsWithinMeleeRange(bird) ? bird : nullptr;
 +}
--
-+
+
  class FindMaxThreatGapTargetStrategy : public FindTargetStrategy
-@@ -273,4 +285,6 @@
+ {
+@@ -272,6 +284,8 @@ protected:
+
  Unit* DpsTargetValue::Calculate()
  {
 +    if (Unit* rescue = AkilzonRescueTarget(bot))
 +        return rescue;
      GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
      Unit* rti = RtiTargetValue::Calculate();
-@@ -323,4 +337,6 @@
+     if (rti && exclusions.find(rti->GetGUID()) == exclusions.end())
+@@ -322,6 +336,8 @@ protected:
+
  Unit* DpsAoeTargetValue::Calculate()
  {
 +    if (Unit* rescue = AkilzonRescueTarget(bot))
 +        return rescue;
      GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
      Unit* rti = RtiTargetValue::Calculate();
+     if (rti && exclusions.find(rti->GetGUID()) == exclusions.end())

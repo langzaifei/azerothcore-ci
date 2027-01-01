@@ -7,20 +7,20 @@ index 915179f..3392108 100644
  #include "Playerbots.h"
  #include "ServerFacade.h"
 +#include <mutex>
- 
+
  std::map<std::string, uint32> EmoteActionBase::emotes;
  std::map<std::string, uint32> EmoteActionBase::textEmotes;
 +// Bots on several maps can build their first emote action at the same time
 +static std::once_flag emotesFilled;
  char* strstri(char const* haystack, char const* needle);
- 
+
  EmoteActionBase::EmoteActionBase(PlayerbotAI* botAI, std::string const name) : Action(botAI, name)
  {
 -    if (emotes.empty())
 -        InitEmotes();
 +    std::call_once(emotesFilled, &EmoteActionBase::InitEmotes, this);
  }
- 
+
  EmoteAction::EmoteAction(PlayerbotAI* botAI) : EmoteActionBase(botAI, "emote"), Qualified() {}
 diff --git a/src/Ai/Base/Actions/InventoryChangeFailureAction.cpp b/src/Ai/Base/Actions/InventoryChangeFailureAction.cpp
 index 3a19c6b..b07a7cc 100644
@@ -31,13 +31,13 @@ index 3a19c6b..b07a7cc 100644
  #include "Event.h"
  #include "Playerbots.h"
 +#include <mutex>
- 
+
  std::map<InventoryResult, std::string> InventoryChangeFailureAction::messages;
- 
+
 @@ -15,7 +16,9 @@ bool InventoryChangeFailureAction::Execute(Event event)
      if (!botAI->GetMaster())
          return false;
- 
+
 -    if (messages.empty())
 +    // Filled by the first bot that needs it, on whichever map thread that is
 +    static std::once_flag filled;
@@ -51,13 +51,13 @@ index 3a19c6b..b07a7cc 100644
          messages[EQUIP_ERR_LOOT_CANT_LOOT_THAT_NOW] = "Cannot loot this right now";
 -    }
 +    });
- 
+
      WorldPacket p(event.getPacket());
      p.rpos(0);
 @@ -91,10 +94,10 @@ bool InventoryChangeFailureAction::Execute(Event event)
      if (err == EQUIP_ERR_OK)
          return false;
- 
+
 -    std::string const msg = messages[(InventoryResult)err];
 -    if (!msg.empty())
 +    auto const msg = messages.find((InventoryResult)err);
@@ -67,7 +67,7 @@ index 3a19c6b..b07a7cc 100644
 +        botAI->TellError(msg->second);
          return true;
      }
- 
+
 diff --git a/src/Ai/Base/Actions/MailAction.cpp b/src/Ai/Base/Actions/MailAction.cpp
 index faed72a..0c59b61 100644
 --- a/src/Ai/Base/Actions/MailAction.cpp
@@ -77,13 +77,13 @@ index faed72a..0c59b61 100644
  #include "Mail.h"
  #include "Playerbots.h"
 +#include <mutex>
- 
+
  std::map<std::string, MailProcessor*> MailAction::processors;
- 
+
 @@ -265,13 +266,15 @@ bool MailAction::Execute(Event event)
          return false;
      }
- 
+
 -    if (processors.empty())
 +    // Filled by the first bot that needs it, on whichever map thread that is
 +    static std::once_flag filled;
@@ -95,13 +95,13 @@ index faed72a..0c59b61 100644
          processors["read"] = &ReadMailProcessor::instance;
 -    }
 +    });
- 
+
      std::string const text = event.getParam();
      if (text.empty())
 @@ -285,7 +288,8 @@ bool MailAction::Execute(Event event)
      std::string const action = ss[0];
      std::string const filter = ss.size() > 1 ? ss[1] : "";
- 
+
 -    MailProcessor* processor = processors[action];
 +    auto const found = processors.find(action);
 +    MailProcessor* processor = found != processors.end() ? found->second : nullptr;
@@ -114,16 +114,16 @@ index ab74118..a648fff 100644
 +++ b/src/Ai/Base/Actions/SetCraftAction.cpp
 @@ -12,6 +12,7 @@
  #include "Playerbots.h"
- 
+
  #include <array>
 +#include <mutex>
- 
+
  static constexpr std::array<uint32, 10> CRAFTING_SKILLS = {
      SKILL_ALCHEMY,
 @@ -82,11 +83,13 @@ bool SetCraftAction::Execute(Event event)
      if (!proto)
          return false;
- 
+
 -    if (skillSpells.empty())
 +    // Filled by the first bot that needs it, on whichever map thread that is
 +    static std::once_flag filled;
@@ -133,13 +133,13 @@ index ab74118..a648fff 100644
              skillSpells[skillLine->Spell] = skillLine;
 -    }
 +    });
- 
+
      data.required.clear();
      data.obtained.clear();
 @@ -102,7 +105,8 @@ bool SetCraftAction::Execute(Event event)
          if (!spellInfo)
              continue;
- 
+
 -        SkillLineAbilityEntry const* skillLine = skillSpells[spellId];
 +        auto const found = skillSpells.find(spellId);
 +        SkillLineAbilityEntry const* skillLine = found != skillSpells.end() ? found->second : nullptr;
@@ -155,11 +155,11 @@ index 437ebb8..ee05fe8 100644
  #include "ServerFacade.h"
  #include <functional>
 +#include <mutex>
- 
+
  enum eTalkType
  {
 @@ -137,7 +138,9 @@ void SuggestWhatToDoAction::grindMaterials()
- 
+
  void SuggestWhatToDoAction::grindReputation()
  {
 -    if (factions.empty())
@@ -175,13 +175,13 @@ index 437ebb8..ee05fe8 100644
          factions["The Wyrmrest Accord"] = 77;
 -    }
 +    });
- 
+
      std::vector<std::string> levels;
      levels.push_back("honored");
 @@ -252,7 +255,9 @@ bool SuggestDungeonAction::Execute(Event /*event*/)
      if (!sPlayerbotAIConfig.RandomBotSuggestDungeons || bot->GetGroup())
          return false;
- 
+
 -    if (instances.empty())
 +    // Filled by the first bot that needs it, on whichever map thread that is
 +    static std::once_flag filled;
@@ -195,17 +195,17 @@ index 437ebb8..ee05fe8 100644
          instances["Halls of Reflection"] = 80;
 -    }
 +    });
- 
+
      std::vector<std::string> allowedInstances;
      for (auto it : instances)
 diff --git a/src/Bot/Cmd/ChatHelper.cpp b/src/Bot/Cmd/ChatHelper.cpp
-index 5f29b01..fe35da4 100644
+index da407dd..1dc95a8 100644
 --- a/src/Bot/Cmd/ChatHelper.cpp
 +++ b/src/Bot/Cmd/ChatHelper.cpp
-@@ -702,12 +702,20 @@ bool ChatHelper::parseableItem(std::string const text)
+@@ -770,12 +770,20 @@ bool ChatHelper::parseableItem(std::string const text)
             substrContainsInMap<uint32>(text, skills) || parseMoney(text) > 0;
  }
- 
+
 +// The name tables are read by bots on every map thread, so a missing key is not inserted
 +static std::string NameOf(std::map<uint8, std::string> const& names, uint8 key)
 +{
@@ -216,26 +216,26 @@ index 5f29b01..fe35da4 100644
  std::string const ChatHelper::FormatClass(Player* player, int8 spec)
  {
      uint8 cls = player->getClass();
- 
+
      std::ostringstream out;
 -    out << specs[cls][spec] << " (";
 +    auto const classSpecs = specs.find(cls);
 +    out << (classSpecs != specs.end() ? NameOf(classSpecs->second, spec) : "") << " (";
- 
+
      std::map<uint8, uint32> tabs = AiFactory::GetPlayerSpecTabs(player);
      uint32 c0 = tabs[0];
-@@ -718,11 +726,11 @@ std::string const ChatHelper::FormatClass(Player* player, int8 spec)
+@@ -786,11 +794,11 @@ std::string const ChatHelper::FormatClass(Player* player, int8 spec)
      out << (c1 ? "|h|cff00ff00" : "") << c1 << "|h|cffffffff/";
      out << (c2 ? "|h|cff00ff00" : "") << c2 << "|h|cffffffff";
- 
+
 -    out << ")|r " << classes[cls];
 +    out << ")|r " << NameOf(classes, cls);
      return out.str();
  }
- 
+
 -std::string const ChatHelper::FormatClass(uint8 cls) { return classes[cls]; }
 +std::string const ChatHelper::FormatClass(uint8 cls) { return NameOf(classes, cls); }
- 
+
  std::string const ChatHelper::FormatRace(uint8 race)
  {
 diff --git a/src/Bot/Engine/PassiveMultiplier.cpp b/src/Bot/Engine/PassiveMultiplier.cpp
@@ -243,14 +243,14 @@ index ab9af9f..e2cfa86 100644
 --- a/src/Bot/Engine/PassiveMultiplier.cpp
 +++ b/src/Bot/Engine/PassiveMultiplier.cpp
 @@ -6,28 +6,28 @@
- 
+
  #include "PassiveMultiplier.h"
  #include "Action.h"
 +#include <mutex>
- 
+
  std::vector<std::string> PassiveMultiplier::allowedActions;
  std::vector<std::string> PassiveMultiplier::allowedParts;
- 
+
  PassiveMultiplier::PassiveMultiplier(PlayerbotAI* botAI) : Multiplier(botAI, "passive")
  {
 -    if (allowedActions.empty())
@@ -264,7 +264,7 @@ index ab9af9f..e2cfa86 100644
          allowedActions.push_back("check mount state");
          allowedActions.push_back("lfg");
 -    }
- 
+
 -    if (allowedParts.empty())
 -    {
          allowedParts.push_back("follow");
@@ -274,7 +274,7 @@ index ab9af9f..e2cfa86 100644
 -    }
 +    });
  }
- 
+
  float PassiveMultiplier::GetValue(Action* action)
 diff --git a/src/Bot/Engine/Strategy/CustomStrategy.cpp b/src/Bot/Engine/Strategy/CustomStrategy.cpp
 index 15bc1f9..b63e709 100644
@@ -309,28 +309,28 @@ index 15bc1f9..b63e709 100644
 +        cached->second.clear();
  }
 diff --git a/src/Bot/Factory/PlayerbotFactory.cpp b/src/Bot/Factory/PlayerbotFactory.cpp
-index 0312066..5c26a52 100644
+index b4df87e..3aabba3 100644
 --- a/src/Bot/Factory/PlayerbotFactory.cpp
 +++ b/src/Bot/Factory/PlayerbotFactory.cpp
-@@ -41,6 +41,7 @@
- #include "Trainer.h"
- #include "World.h"
+@@ -45,6 +45,7 @@
+ #include <algorithm>
  #include <array>
+ #include <limits>
 +#include <mutex>
+ #include <tuple>
+ #include <unordered_map>
  #include <unordered_set>
- #include <utility>
- 
-@@ -104,6 +105,8 @@ std::list<uint32> PlayerbotFactory::specialQuestIds;
+@@ -110,6 +111,8 @@ std::list<uint32> PlayerbotFactory::specialQuestIds;
  std::vector<uint32> PlayerbotFactory::enchantSpellIdCache;
  std::vector<uint32> PlayerbotFactory::enchantGemIdCache;
  std::unordered_map<uint32, std::vector<uint32>> PlayerbotFactory::trainerIdCache;
 +// Bots on several maps can fill or read the cache at the same time
 +static std::mutex trainerIdCacheLock;
  std::vector<uint32> PlayerbotFactory::ccBreakTrinketCache;
- 
+
  namespace
-@@ -3558,29 +3561,36 @@ void PlayerbotFactory::SetRandomSkill(uint16 id)
- 
+@@ -3603,29 +3606,36 @@ void PlayerbotFactory::SetRandomSkill(uint16 id)
+
  void PlayerbotFactory::InitAvailableSpells()
  {
 -    if (trainerIdCache[bot->getClass()].empty())
@@ -349,26 +349,26 @@ index 0312066..5c26a52 100644
 +                 i != creatureTemplateContainer->end(); ++i)
 +            {
 +                Trainer::Trainer* trainer = sObjectMgr->GetTrainer(i->first);
- 
+
 -            if (!trainer)
 -                continue;
 +                if (!trainer)
 +                    continue;
- 
+
 -            if (trainer->GetTrainerType() != Trainer::Type::Tradeskill &&
 -                trainer->GetTrainerType() != Trainer::Type::Class)
 -                continue;
 +                if (trainer->GetTrainerType() != Trainer::Type::Tradeskill &&
 +                    trainer->GetTrainerType() != Trainer::Type::Class)
 +                    continue;
- 
+
 -            if (trainer->GetTrainerType() == Trainer::Type::Class &&
 -                !trainer->IsTrainerValidForPlayer(bot))
 -                continue;
 +                if (trainer->GetTrainerType() == Trainer::Type::Class &&
 +                    !trainer->IsTrainerValidForPlayer(bot))
 +                    continue;
- 
+
 -            trainerIdCache[bot->getClass()].push_back(i->first);
 +                cachedIds.push_back(i->first);
 +            }
@@ -380,25 +380,25 @@ index 0312066..5c26a52 100644
 +    for (uint32 trainerId : trainerIds)
      {
          Trainer::Trainer* trainer = sObjectMgr->GetTrainer(trainerId);
- 
+
 diff --git a/src/Bot/PlayerbotAI.cpp b/src/Bot/PlayerbotAI.cpp
-index 264c84c..39f0f51 100644
+index 3be8f8e..27610d5 100644
 --- a/src/Bot/PlayerbotAI.cpp
 +++ b/src/Bot/PlayerbotAI.cpp
-@@ -83,7 +83,8 @@ std::vector<std::string> split(std::string const s, char delim);
+@@ -99,7 +99,8 @@ std::vector<std::string> split(std::string const s, char delim);
  char* strstri(char const* str1, char const* str2);
  std::string& trim(std::string& s);
- 
+
 -std::set<std::string> PlayerbotAI::unsecuredCommands;
 +std::set<std::string> const PlayerbotAI::unsecuredCommands = {"who",   "wts", "sendmail",  "invite",
 +                                                               "leave", "lfg", "pvp stats", "rpg status"};
- 
- PlayerbotChatHandler::PlayerbotChatHandler(Player* pMasterPlayer) : ChatHandler(pMasterPlayer->GetSession()) {}
- 
-@@ -696,7 +697,12 @@ void PlayerbotAI::HandleCommands()
+
+ namespace
+ {
+@@ -756,7 +757,12 @@ void PlayerbotAI::HandleCommands()
      }
  }
- 
+
 -std::map<std::string, ChatMsg> chatMap;
 +// Built before any map thread starts: map threads read it from HandleCommand
 +std::map<std::string, ChatMsg> const chatMap = {{"#w ", CHAT_MSG_WHISPER},
@@ -409,10 +409,10 @@ index 264c84c..39f0f51 100644
  void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fromPlayer, const uint32 lang)
  {
      if (!bot)
-@@ -738,16 +744,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
+@@ -798,16 +804,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const& text, Player& fr
          filtered = filtered.substr(sPlayerbotAIConfig.CommandPrefix.size());
      }
- 
+
 -    if (chatMap.empty())
 -    {
 -        chatMap["#w "] = CHAT_MSG_WHISPER;
@@ -427,8 +427,8 @@ index 264c84c..39f0f51 100644
      {
          if (filtered.find(i->first) == 0)
          {
-@@ -1033,19 +1031,7 @@ void PlayerbotAI::LeaveOrDisbandGroup()
- 
+@@ -1112,19 +1110,7 @@ void PlayerbotAI::LeaveOrDisbandGroup()
+
  bool PlayerbotAI::IsAllowedCommand(std::string const text)
  {
 -    if (unsecuredCommands.empty())
@@ -448,10 +448,10 @@ index 264c84c..39f0f51 100644
      {
          if (text.find(*i) == 0)
          {
-@@ -1088,17 +1074,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
+@@ -1167,17 +1153,8 @@ void PlayerbotAI::HandleCommand(uint32 type, std::string const text, Player* fro
          filtered = filtered.substr(sPlayerbotAIConfig.CommandPrefix.size());
      }
- 
+
 -    if (chatMap.empty())
 -    {
 -        chatMap["#w "] = CHAT_MSG_WHISPER;
@@ -468,20 +468,20 @@ index 264c84c..39f0f51 100644
          if (filtered.find(i->first) == 0)
          {
 diff --git a/src/Bot/PlayerbotAI.h b/src/Bot/PlayerbotAI.h
-index 3d67426..a004d62 100644
+index 3d634f9..2fd0539 100644
 --- a/src/Bot/PlayerbotAI.h
 +++ b/src/Bot/PlayerbotAI.h
-@@ -687,7 +687,7 @@ protected:
+@@ -719,7 +719,7 @@ protected:
      PlayerbotSecurity security;
      std::map<std::string, time_t> whispers;
      std::pair<ChatMsg, time_t> currentChat;
 -    static std::set<std::string> unsecuredCommands;
 +    static std::set<std::string> const unsecuredCommands;
-     bool allowActive[MAX_ACTIVITY_TYPE];
-     time_t allowActiveCheckTimer[MAX_ACTIVITY_TYPE];
-     ReactionEngine* reactionEngine = nullptr;
+     bool AllowActiveCached[MAX_ACTIVITY_TYPE];
+     bool AllowActiveCheckStarted[MAX_ACTIVITY_TYPE];
+     uint32 AllowActiveCheckTimer[MAX_ACTIVITY_TYPE];
 diff --git a/src/Mgr/Item/RandomItemMgr.cpp b/src/Mgr/Item/RandomItemMgr.cpp
-index 8ad79c1..20a5059 100644
+index 6bd6ea5..f8daa64 100644
 --- a/src/Mgr/Item/RandomItemMgr.cpp
 +++ b/src/Mgr/Item/RandomItemMgr.cpp
 @@ -9,8 +9,12 @@
@@ -490,17 +490,17 @@ index 8ad79c1..20a5059 100644
  #include "Playerbots.h"
 +#include <mutex>
 +#include <shared_mutex>
- 
+
  std::unordered_set<uint32> RandomItemMgr::itemCache;
 +// Grown by bots on every map thread as they look at crafting materials
 +static std::shared_mutex itemCacheLock;
- 
+
  class RandomItemGuildTaskPredicate : public RandomItemPredicate
  {
-@@ -1531,8 +1535,11 @@ bool RandomItemMgr::IsUsedBySkill(ItemTemplate const* proto, uint32 skillId)
+@@ -1532,8 +1536,11 @@ bool RandomItemMgr::IsUsedBySkill(ItemTemplate const* proto, uint32 skillId)
      if (!proto)
          return false;
- 
+
 -    if (itemCache.contains(proto->ItemId))
 -        return true;
 +    {
@@ -508,10 +508,10 @@ index 8ad79c1..20a5059 100644
 +        if (itemCache.contains(proto->ItemId))
 +            return true;
 +    }
- 
+
      switch (proto->Class)
      {
-@@ -1542,6 +1549,7 @@ bool RandomItemMgr::IsUsedBySkill(ItemTemplate const* proto, uint32 skillId)
+@@ -1543,6 +1550,7 @@ bool RandomItemMgr::IsUsedBySkill(ItemTemplate const* proto, uint32 skillId)
          case ITEM_CLASS_GEM:
              if (IsCraftedBySkill(proto->ItemId, skillId))
              {
@@ -519,77 +519,25 @@ index 8ad79c1..20a5059 100644
                  itemCache.insert(proto->ItemId);
                  return true;
              }
-diff --git a/src/Mgr/Text/PlayerbotTextMgr.cpp b/src/Mgr/Text/PlayerbotTextMgr.cpp
-index 0634c0f..302499c 100644
---- a/src/Mgr/Text/PlayerbotTextMgr.cpp
-+++ b/src/Mgr/Text/PlayerbotTextMgr.cpp
-@@ -101,13 +101,14 @@ std::string PlayerbotTextMgr::GetBotText(std::string name)
-         return "";
-     }
- 
--    if (botTexts[name].empty())
-+    auto const found = botTexts.find(name);
-+    if (found == botTexts.end() || found->second.empty())
-     {
-         LOG_ERROR("playerbots", "Can't get bot text {}! No bots texts for this name!", name);
-         return "";
-     }
- 
--    std::vector<BotTextEntry>& list = botTexts[name];
-+    std::vector<BotTextEntry> const& list = found->second;
-     BotTextEntry textEntry = list[urand(0, list.size() - 1)];
-     return !textEntry.m_text[GetLocalePriority()].empty() ? textEntry.m_text[GetLocalePriority()] : textEntry.m_text[0];
- }
-@@ -145,13 +146,14 @@ std::string PlayerbotTextMgr::GetBotText(ChatReplyType replyType, std::map<std::
-         LOG_ERROR("playerbots", "Can't get bot text reply {}! No bots texts loaded!", replyType);
-         return "";
-     }
--    if (botTexts["reply"].empty())
-+    auto const found = botTexts.find("reply");
-+    if (found == botTexts.end() || found->second.empty())
-     {
-         LOG_ERROR("playerbots", "Can't get bot text reply {}! No bots texts replies!", replyType);
-         return "";
-     }
- 
--    std::vector<BotTextEntry>& list = botTexts["reply"];
-+    std::vector<BotTextEntry> const& list = found->second;
-     std::vector<BotTextEntry> proper_list;
-     for (auto text : list)
-     {
-@@ -182,10 +184,11 @@ std::string PlayerbotTextMgr::GetBotText(ChatReplyType replyType, std::string na
- 
- bool PlayerbotTextMgr::rollTextChance(std::string name)
- {
--    if (!botTextChance[name])
-+    auto const chance = botTextChance.find(name);
-+    if (chance == botTextChance.end() || !chance->second)
-         return true;
- 
--    return urand(0, 100) < botTextChance[name];
-+    return urand(0, 100) < chance->second;
- }
- 
- bool PlayerbotTextMgr::GetBotText(std::string name, std::string& text)
 diff --git a/src/Mgr/Text/PlayerbotTextMgr.h b/src/Mgr/Text/PlayerbotTextMgr.h
 index 646277e..a60be19 100644
 --- a/src/Mgr/Text/PlayerbotTextMgr.h
 +++ b/src/Mgr/Text/PlayerbotTextMgr.h
 @@ -8,6 +8,7 @@
  #define PLAYERBOTS_PLAYERBOTTEXTMGR_H
- 
+
  #include "Common.h"
 +#include <atomic>
  #include <map>
  #include <vector>
- 
+
 @@ -102,7 +103,8 @@ private:
- 
+
      std::map<std::string, std::vector<BotTextEntry>> botTexts;
      std::map<std::string, uint32> botTextChance;
 -    uint32 botTextLocalePriority[TOTAL_LOCALES];
 +    // Counted at master login, reset by bots on any map thread
 +    std::atomic<uint32> botTextLocalePriority[TOTAL_LOCALES];
  };
- 
+
  #endif

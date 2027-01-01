@@ -1,15 +1,10 @@
-Subject: [ZA10] 祖阿曼副本脚本
-
-敲锣、救援和重开，六首领的阶段、技能、狂暴与持续承伤。
-依赖模块 src 下的副本规则、路线、风暴与坦克逻辑。
-Apply in the AzerothCore checkout. Requires mod-zulaman-reborn.
-
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp
+index 0f62144..e08133b 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp
-@@ -16,6 +16,14 @@
-  */
- 
+@@ -17,6 +17,14 @@
+
+ #include "GameObject.h"
  #include "InstanceMapScript.h"
 +#include "ZA25.h"
 +#include "GameTime.h"
@@ -22,10 +17,17 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
  #include "InstanceScript.h"
  #include "Player.h"
  #include "TemporarySummon.h"
-@@ -118,8 +126,16 @@
-             StorePersistentData(DATA_TIMED_RUN, 0);
+@@ -122,13 +130,22 @@ public:
+
+         void FillInitialWorldStates(WorldPackets::WorldState::InitWorldStates& packet) override
+         {
+-            uint32 const timer = GetPersistentData(DATA_TIMED_RUN);
++            uint32 const saved = GetPersistentData(DATA_TIMED_RUN);
++            uint32 const timer = ZA25::Active(instance) ? ZA25::MinutesLeft(saved, uint32(GameTime::GetGameTime().count())) : saved;
+             packet.Worldstates.emplace_back(WORLD_STATE_ZUL_AMAN_SHOW_TIMER, timer ? 1 : 0);
+             packet.Worldstates.emplace_back(WORLD_STATE_ZUL_AMAN_TIME_TO_SACRIFICE, timer);
          }
- 
+
 +        #include "ZA25Run.inc"
 +        #include "ZA10Route.inc"
 +
@@ -39,7 +41,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
              if (!scheduler.IsGroupScheduled(GROUP_TIMED_RUN) && GetPersistentData(DATA_TIMED_RUN))
                  DoAction(ACTION_START_TIMED_RUN);
          }
-@@ -128,10 +144,14 @@
+@@ -137,10 +154,14 @@ public:
          {
              switch (creature->GetEntry())
              {
@@ -55,16 +57,16 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
                      break;
                  // Akil'zon gauntlet
                  case NPC_AMANISHI_TEMPEST:
-@@ -155,6 +175,8 @@
+@@ -164,6 +185,8 @@ public:
          void OnGameObjectCreate(GameObject* go) override
          {
              InstanceScript::OnGameObjectCreate(go);
 +            if (ZA25::Active(instance) && GetPersistentData(DATA_TIMED_RUN) && go->GetEntry() == GO_MASSIVE_GATE)
 +                go->SetGoState(GO_STATE_ACTIVE);
- 
+
              if (go->GetEntry() == GO_GATE_HEXLORD)
                  CheckInstanceStatus(go);
-@@ -172,6 +194,16 @@
+@@ -181,6 +204,16 @@ public:
          {
              if (actionId == ACTION_START_TIMED_RUN)
              {
@@ -81,8 +83,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
                  if (uint32 timer = GetPersistentData(DATA_TIMED_RUN))
                  {
                      DoUpdateWorldState(WORLD_STATE_ZUL_AMAN_SHOW_TIMER, 1);
-@@ -224,13 +256,34 @@
- 
+@@ -233,13 +266,34 @@ public:
+
          void StartAkilzonGauntlet()
          {
 +            if (ZA25::Active(instance))
@@ -117,8 +119,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
                              break;
                          case NPC_AMANISHI_LOOKOUT:
                          case NPC_AMANISHI_TEMPEST:
-@@ -243,6 +296,19 @@
- 
+@@ -252,6 +306,19 @@ public:
+
          void ResetAkilzonGauntlet()
          {
 +            if (ZA25::Active(instance))
@@ -137,7 +139,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
              _akilzonGauntlet = NOT_STARTED;
              for (ObjectGuid guid : AkilzonTrash)
                  if (Creature* creature = instance->GetCreature(guid))
-@@ -262,6 +328,12 @@
+@@ -271,6 +338,12 @@ public:
              Creature* creature = unit->ToCreature();
              if (!creature)
                  return;
@@ -147,13 +149,13 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
 +                    _trainerDefeated = true;
 +                return;
 +            }
- 
+
              switch (creature->GetEntry())
              {
-@@ -274,8 +346,17 @@
+@@ -283,8 +356,17 @@ public:
              }
          }
- 
+
 +        void OnCreatureRemove(Creature* creature) override
 +        {
 +            if (ZA25::Active(instance))
@@ -168,10 +170,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
              switch (creature->GetEntry())
              {
                  case NPC_AMANISHI_TEMPEST:
-@@ -294,9 +375,16 @@
+@@ -303,9 +385,16 @@ public:
              if (!InstanceScript::SetBossState(type, state))
                  return false;
- 
+
 +            // Also repair a stale hatchery on the first pull after an instance reload.
 +            if (ZA25::Active(instance) && type == DATA_JANALAI &&
 +                (state == FAIL || state == NOT_STARTED || state == IN_PROGRESS))
@@ -186,46 +188,46 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/instance_zulaman.cpp b/s
                  {
                      case DATA_NALORAKK:
                          if (uint32 timer = GetPersistentData(DATA_TIMED_RUN))
-@@ -324,7 +412,7 @@
+@@ -333,7 +422,7 @@ public:
                          break;
                  }
- 
+
 -                if (GetPersistentData(DATA_TIMED_RUN) && AllBossesDone({ DATA_NALORAKK, DATA_AKILZON, DATA_JANALAI, DATA_HALAZZI }))
 +                if (!ZA25::Active(instance) && GetPersistentData(DATA_TIMED_RUN) && AllBossesDone({ DATA_NALORAKK, DATA_AKILZON, DATA_JANALAI, DATA_HALAZZI }))
                  {
                      StorePersistentData(DATA_TIMED_RUN, 0);
                      DoUpdateWorldState(WORLD_STATE_ZUL_AMAN_SHOW_TIMER, 0);
-@@ -363,6 +451,8 @@
+@@ -372,6 +461,8 @@ public:
          void Update(uint32 diff) override
          {
              scheduler.Update(diff);
 +            if (ZA25::Active(instance))
 +                UpdateHeroicRoute(diff);
          }
- 
+
          private:
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp
+index 21b4536..44b3c97 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp
-@@ -16,6 +16,9 @@
-  */
- 
+@@ -18,6 +18,8 @@
+ #include "zulaman.h"
  #include "CreatureScript.h"
+ #include "GameObject.h"
 +#include "ZA25.h"
 +#include "ZA25Rules.h"
-+
  #include "PassiveAI.h"
  #include "Player.h"
  #include "ScriptedCreature.h"
-@@ -301,6 +304,7 @@
+@@ -302,6 +304,7 @@ public:
          if (!creature->HasNpcFlag(UNIT_NPC_FLAG_GOSSIP))
              return true;
- 
+
 +        #include "ZA25Hostage.inc"
          creature->RemoveNpcFlag(UNIT_NPC_FLAG_GOSSIP);
- 
+
          if (InstanceScript* instance = creature->GetInstanceScript())
-@@ -434,8 +438,11 @@
+@@ -435,8 +438,11 @@ struct npc_harrison_jones : public ScriptedAI
                      creature->SetInCombatWithZone();
                  }
              });
@@ -239,7 +241,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
              me->DespawnOrUnsummon(3min+30s, 0s);
          }
      }
-@@ -444,6 +451,12 @@
+@@ -445,6 +451,12 @@ struct npc_harrison_jones : public ScriptedAI
      {
          if (action == ACTION_COMPLETE_GONG_RITUAL)
          {
@@ -252,7 +254,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
              me->GetMap()->ToInstanceMap()->PermBindAllPlayers();
              _phase = PHASE_GATE_CLOSED;
              me->RemoveAura(SPELL_BANGING_THE_GONG);
-@@ -465,6 +478,23 @@
+@@ -466,6 +478,23 @@ struct npc_harrison_jones : public ScriptedAI
              gate->AllowSaveToDB(true);
              gate->SetGoState(GO_STATE_ACTIVE);
          }
@@ -276,10 +278,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
          std::list<Creature*> targetList;
          GetCreatureListWithEntryInGrid(targetList, me, NPC_AMANISHI_GUARDIAN, 26.0f);
          if (!targetList.empty())
-@@ -586,6 +616,9 @@
+@@ -587,7 +616,10 @@ struct npc_amanishi_lookout : public NullCreatureAI
          if (!who->IsWithinLOSInMap(me))
              return;
- 
+
 -        if (_instance->GetData(TYPE_AKILZON_GAUNTLET) == NOT_STARTED)
 +        if (ZA25::Active(me) && (!player->IsAlive() || player->IsBeingTeleported() || player->HasAuraType(SPELL_AURA_FEIGN_DEATH)))
 +            return;
@@ -287,19 +289,20 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
 +            (ZA25::Active(me) && _instance->GetData(TYPE_AKILZON_GAUNTLET) == DONE))
              _instance->SetData(TYPE_AKILZON_GAUNTLET, IN_PROGRESS);
      }
-@@ -617,7 +650,7 @@
- 
+
+@@ -618,7 +650,7 @@ struct npc_eagle_trash_aggro_trigger : public ScriptedAI
+
      void MoveInLineOfSight(Unit* who) override
      {
 -        if (who->GetLevel() > 70)
 +        if (!ZA25::Active(me) && who->GetLevel() > 70)
              return;
- 
+
          if (!me->IsWithinDist(who, me->GetAggroRange(who), false))
-@@ -627,7 +660,10 @@
+@@ -628,7 +660,10 @@ struct npc_eagle_trash_aggro_trigger : public ScriptedAI
          if (!player || player->IsGameMaster())
              return;
- 
+
 -        if (_instance->GetData(TYPE_AKILZON_GAUNTLET) == NOT_STARTED)
 +        if (ZA25::Active(me) && (!player->IsAlive() || player->IsBeingTeleported() || player->HasAuraType(SPELL_AURA_FEIGN_DEATH)))
 +            return;
@@ -308,7 +311,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
              _instance->SetData(TYPE_AKILZON_GAUNTLET, IN_PROGRESS);
      }
  private:
-@@ -672,6 +708,12 @@
+@@ -673,6 +708,12 @@ struct npc_amanishi_tempest : public ScriptedAI
      void JustDied(Unit* killer) override
      {
          ScriptedAI::JustDied(killer);
@@ -320,11 +323,11 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
 +        }
          _instance->SetData(TYPE_AKILZON_GAUNTLET, DONE);
      }
- 
-@@ -683,25 +725,36 @@
+
+@@ -684,25 +725,36 @@ struct npc_amanishi_tempest : public ScriptedAI
              Reset();
      }
- 
+
 -    void SummonedCreatureEvade(Creature* /*summon*/) override
 +    void SummonedCreatureEvade(Creature* summon) override
      {
@@ -334,7 +337,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
 +        else if (summon)
 +            summon->DespawnOrUnsummon(1s);
      }
- 
+
      void EnterEvadeMode(EvadeReason why) override
      {
          ScriptedAI::EnterEvadeMode(why);
@@ -342,12 +345,12 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
 +        if (ZA25::Active(me) && _instance->GetData(TYPE_AKILZON_GAUNTLET) == IN_PROGRESS)
 +            ScheduleEvents();
      }
- 
+
      void ScheduleEvents()
      {
+-        scheduler.Schedule(29s, 53s, GROUP_AKILZON_GAUNTLET, [this](TaskContext context)
 +        if (ZA25::Active(me))
 +            scheduler.CancelGroup(GROUP_AKILZON_GAUNTLET);
--        scheduler.Schedule(29s, 53s, GROUP_AKILZON_GAUNTLET, [this](TaskContext context)
 +        bool const heroicSlope = ZA25::Active(me) && me->GetSpawnId() == 89283;
 +        scheduler.Schedule(heroicSlope ? 15s : 29s, heroicSlope ? 20s : 53s, GROUP_AKILZON_GAUNTLET, [this, heroicSlope](TaskContext context)
          {
@@ -364,11 +367,12 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/zulaman.cpp b/src/server
              for (uint8 i = 0; i < 2; ++i)
                  DoCastAOE(SPELL_SUMMON_WARRIOR, true);
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp
+index 745bab0..0b7b5e1 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp
 @@ -16,6 +16,9 @@
   */
- 
+
  #include "CellImpl.h"
 +#include "GameTime.h"
 +#include "ZA25.h"
@@ -376,7 +380,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/
  #include "CreatureScript.h"
  #include "GridNotifiers.h"
  #include "GridNotifiersImpl.h"
-@@ -95,6 +98,8 @@
+@@ -95,6 +98,8 @@ struct boss_nalorakk : public BossAI
          BossAI::Reset();
          _waveList.clear();
          _introScheduler.CancelAll();
@@ -385,10 +389,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/
          if (_bearForm)
          {
              me->RemoveAurasDueToSpell(SPELL_BEARFORM);
-@@ -108,9 +113,11 @@
+@@ -108,9 +113,11 @@ struct boss_nalorakk : public BossAI
          }
      }
- 
+
 +#include "ZA10Riders.inc"
 +
      void MoveInLineOfSight(Unit* who) override
@@ -398,10 +402,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/
          {
              _active = false;
              switch (_phase)
-@@ -223,10 +230,31 @@
+@@ -223,10 +230,31 @@ struct boss_nalorakk : public BossAI
          BossAI::MoveInLineOfSight(who);
      }
- 
+
 +#include "ZA10Nalorakk.inc"
 +
 +    ZA25::TankClock _tankClock;
@@ -430,26 +434,27 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/
          scheduler.Schedule(15s, 20s, GROUP_HUMAN, [this](TaskContext context)
          {
              Talk(SAY_SURGE);
-@@ -263,6 +291,9 @@
+@@ -263,6 +291,9 @@ struct boss_nalorakk : public BossAI
              scheduler.CancelGroup(GROUP_BEAR);
              _bearForm = false;
- 
+
 +            if (ZA25::Active(me))
 +                return RebornTroll();
 +
              me->SetCanDualWield(true);
- 
+
              scheduler.Schedule(15s, 20s, GROUP_HUMAN, [this](TaskContext context)
-@@ -296,6 +327,8 @@
+@@ -296,6 +327,8 @@ struct boss_nalorakk : public BossAI
              _bearForm = true;
- 
+
              me->SetCanDualWield(false);
 +            if (ZA25::Active(me))
 +                return RebornBear();
- 
+
              scheduler.Schedule(4s, 26s, GROUP_BEAR, [this](TaskContext context)
              {
-@@ -327,6 +360,10 @@
+@@ -326,7 +359,11 @@ struct boss_nalorakk : public BossAI
+
      void UpdateAI(uint32 diff) override
      {
 -        _introScheduler.Update(diff);
@@ -460,8 +465,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/
 +        _tankClock.Update(me, diff);
          BossAI::UpdateAI(diff);
      }
- 
-@@ -360,7 +397,7 @@
+
+@@ -360,7 +397,7 @@ private:
      uint8 _phase;
      bool _ranIntro;
      bool _active;
@@ -471,11 +476,12 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_nalorakk.cpp b/src/
      std::list<Creature *> _waveList;
  };
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp
+index e175944..e3b9b01 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp
 @@ -16,6 +16,16 @@
   */
- 
+
  #include "Cell.h"
 +#include "ZA25.h"
 +#include "ZA10Pressure.h"
@@ -491,7 +497,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
  #include "GridNotifiers.h"
  #include "GridNotifiersImpl.h"
 @@ -29,9 +39,10 @@
- 
+
  enum Spells
  {
 +    SPELL_CHAIN_LIGHTNING       = 59517,
@@ -502,10 +508,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
      SPELL_GUST_OF_WIND          = 43621,
      SPELL_ELECTRICAL_STORM      = 43648,
      SPELL_ELECTRICAL_STORM_AREA = 44007, // Safe within the eye of the storm
-@@ -65,8 +76,12 @@
+@@ -65,8 +76,12 @@ struct boss_akilzon : public BossAI
  {
      boss_akilzon(Creature* creature) : BossAI(creature, DATA_AKILZON), _isRaining(false) { }
- 
+
 +    #include "ZA25Akilzon.inc"
 +
      void Reset() override
@@ -513,12 +519,12 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
 +        if (ZA25::Active(me))
 +            EndStorm();
          _Reset();
- 
+
          _targetGUID.Clear();
-@@ -78,9 +93,26 @@
+@@ -78,9 +93,26 @@ struct boss_akilzon : public BossAI
          me->m_Events.KillAllEvents(false);
      }
- 
+
 +    ZA25::TankClock _tankClock;
 +
 +    void UpdateAI(uint32 diff) override
@@ -539,11 +545,11 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
 +            Talk(SAY_AGGRO);
 +            return;
 +        }
- 
+
          scheduler.Schedule(10s, 20s, GROUP_STATIC_DISRUPTION, [this](TaskContext context)
          {
-@@ -158,6 +190,11 @@
- 
+@@ -158,6 +190,11 @@ struct boss_akilzon : public BossAI
+
      void JustDied(Unit* /*killer*/) override
      {
 +        if (ZA25::Active(me))
@@ -554,7 +560,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
          Talk(SAY_DEATH);
          _JustDied();
          me->m_Events.KillAllEvents(false);
-@@ -185,12 +222,19 @@
+@@ -185,12 +222,19 @@ struct boss_akilzon : public BossAI
      {
          if (actionId == ACTION_STORM_EXPIRE)
          {
@@ -570,14 +576,14 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
 +                if (!ZA25::Active(me) || (me->IsAlive() && me->IsEngaged() && me->GetVictim()))
 +                    SummonEagles();
              }, 5s);
- 
+
 -            me->InterruptNonMeleeSpells(false);
 +            me->InterruptNonMeleeSpells(false, ZA25::Active(me) ? SPELL_ELECTRICAL_STORM : 0);
- 
+
              SetWeather(WEATHER_STATE_FINE, 0.0f);
              _isRaining = false;
-@@ -206,8 +250,10 @@
- 
+@@ -206,8 +250,10 @@ struct boss_akilzon : public BossAI
+
          for (uint8 i = 0; i < 8; ++i)
          {
 +            if (ZA25::Active(me) && i >= 4)
@@ -588,7 +594,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
              {
                  if (Unit* target = SelectTarget(SelectTargetMethod::Random, 0))
                  {
-@@ -220,6 +266,8 @@
+@@ -220,6 +266,8 @@ struct boss_akilzon : public BossAI
                  ;
                  if (Creature* creature = me->SummonCreature(NPC_SOARING_EAGLE, x, y, z, 0, TEMPSUMMON_CORPSE_DESPAWN, 0))
                  {
@@ -597,10 +603,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
                      creature->AddThreat(me->GetVictim(), 1.0f);
                      creature->AI()->AttackStart(me->GetVictim());
                      _birdGUIDs[i] = creature->GetGUID();
-@@ -239,12 +287,22 @@
+@@ -239,12 +287,22 @@ struct npc_akilzon_eagle : public ScriptedAI
  {
      npc_akilzon_eagle(Creature* creature) : ScriptedAI(creature) { }
- 
+
 +    void AttackStart(Unit* target) override
 +    {
 +        if (ZA25::Active(me))
@@ -613,17 +619,17 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
      uint32 EagleSwoop_Timer;
      bool arrived;
      ObjectGuid TargetGUID;
- 
+
      void Reset() override
      {
 +        flightTimeout = 0;
          EagleSwoop_Timer = urand(5000, 10000);
          arrived = true;
          TargetGUID.Clear();
-@@ -258,13 +316,17 @@
- 
+@@ -258,13 +316,17 @@ struct npc_akilzon_eagle : public ScriptedAI
+
      void MoveInLineOfSight(Unit* /*who*/) override { }
- 
+
 -    void MovementInform(uint32, uint32) override
 +    void MovementInform(uint32 type, uint32 point) override
      {
@@ -640,8 +646,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
              TargetGUID.Clear();
              me->SetSpeed(MOVE_RUN, 1.2f);
              EagleSwoop_Timer = urand(5000, 10000);
-@@ -273,6 +335,17 @@
- 
+@@ -273,6 +335,17 @@ struct npc_akilzon_eagle : public ScriptedAI
+
      void UpdateAI(uint32 diff) override
      {
 +        if (ZA25::Active(me) && !arrived)
@@ -658,8 +664,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
          if (EagleSwoop_Timer <= diff)
              EagleSwoop_Timer = 0;
          else
-@@ -280,7 +353,9 @@
- 
+@@ -280,7 +353,9 @@ struct npc_akilzon_eagle : public ScriptedAI
+
          if (arrived)
          {
 -            if (Unit* target = SelectTarget(SelectTargetMethod::Random, 0))
@@ -669,7 +675,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
              {
                  float x, y, z;
                  if (EagleSwoop_Timer)
-@@ -298,7 +373,16 @@
+@@ -298,7 +373,16 @@ struct npc_akilzon_eagle : public ScriptedAI
                      me->SetSpeed(MOVE_RUN, 5.0f);
                      TargetGUID = target->GetGUID();
                  }
@@ -687,17 +693,17 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
                  arrived = false;
              }
          }
-@@ -315,14 +399,12 @@
+@@ -315,14 +399,12 @@ class spell_electrial_storm : public AuraScript
          return GetCaster() && GetCaster()->IsCreature();
      }
- 
+
 -    void OnRemove(AuraEffect const* /*aurEff*/, AuraEffectHandleModes /*mode*/)
 -    {
 -        if (GetTargetApplication()->GetRemoveMode() == AURA_REMOVE_BY_EXPIRE)
 -            GetCaster()->ToCreature()->AI()->DoAction(ACTION_STORM_EXPIRE);
 -    }
 +    #include "ZA25StormAura.inc"
- 
+
      void Register() override
      {
 +        OnEffectPeriodic += AuraEffectPeriodicFn(spell_electrial_storm::OnPulse, EFFECT_1, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
@@ -705,8 +711,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
          AfterEffectRemove += AuraEffectRemoveFn(spell_electrial_storm::OnRemove, EFFECT_0, SPELL_AURA_MOD_STUN, AURA_EFFECT_HANDLE_REAL);
      }
  };
-@@ -334,7 +416,10 @@
- 
+@@ -334,7 +416,10 @@ class spell_electrical_storm_proc : public SpellScript
+
      void FilterTargets(std::list<WorldObject*>& targets)
      {
 -        targets.remove_if(Acore::UnitAuraCheck(true, SPELL_ELECTRICAL_STORM_AREA));
@@ -715,9 +721,9 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
 +        else
 +            targets.remove_if(Acore::UnitAuraCheck(true, SPELL_ELECTRICAL_STORM_AREA));
      }
- 
+
      void HandleDamageCalc(SpellEffIndex /*effIndex*/)
-@@ -342,7 +427,10 @@
+@@ -342,7 +427,10 @@ class spell_electrical_storm_proc : public SpellScript
          if (Aura* aura = GetCaster()->GetAura(SPELL_ELECTRICAL_STORM))
          {
              uint8 multiplier = aura->GetEffect(EFFECT_1)->GetTickNumber();
@@ -728,13 +734,14 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_akilzon.cpp b/src/s
 +                SetHitDamage(GetHitDamage() * multiplier);
          }
      }
- 
+
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp
+index 982f912..ccdb7e1 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp
 @@ -16,6 +16,9 @@
   */
- 
+
  #include "CellImpl.h"
 +#include "ZA25.h"
 +#include "ZA10Pressure.h"
@@ -742,7 +749,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp b/src/s
  #include "CreatureScript.h"
  #include "GridNotifiers.h"
  #include "GridNotifiersImpl.h"
-@@ -125,7 +128,9 @@
+@@ -125,7 +128,9 @@ struct boss_janalai : public BossAI
      void Reset() override
      {
          BossAI::Reset();
@@ -752,11 +759,11 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp b/src/s
 +            HatchAllEggs(HATCH_RESET);
          _isBombing = false;
          _isFlameBreathing = false;
- 
-@@ -177,14 +182,40 @@
+
+@@ -164,14 +169,40 @@ struct boss_janalai : public BossAI
          }
      }
- 
+
 +    ZA25::TankClock _tankClock;
 +
 +    void UpdateAI(uint32 diff) override
@@ -792,22 +799,22 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp b/src/s
              StartBombing();
 -        }, 20s, 40s);
 +        }, ZA25::Active(me) ? 26s : 20s, ZA25::Active(me) ? 32s : 40s);
- 
+
          scheduler.Schedule(10s, GROUP_HATCHING, [this](TaskContext context)
          {
-@@ -235,7 +266,7 @@
+@@ -222,7 +253,7 @@ struct boss_janalai : public BossAI
          me->m_Events.AddEventAtOffset([&] {
              Talk(SAY_BERSERK);
              DoCastSelf(SPELL_BERSERK);
 -        }, 10min);
 +        }, ZA25::Active(me) ? 7min : 10min);
      }
- 
+
      void SetData(uint32 index, uint32 data) override
-@@ -327,6 +358,11 @@
+@@ -314,6 +345,11 @@ struct boss_janalai : public BossAI
          //DoCast(Temp, SPELL_SUMMON_PLAYERS, true) // core bug, spell does not work if too far
          ThrowBombs();
- 
+
 +        if (ZA25::Active(me))
 +            scheduler.Schedule(8s, [this](TaskContext)
 +            {
@@ -817,11 +824,12 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_janalai.cpp b/src/s
          {
              Boom();
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp
+index c5455dc..d8686f9 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp
 @@ -16,6 +16,9 @@
   */
- 
+
  #include "CreatureScript.h"
 +#include "ZA25.h"
 +#include "ZA10Pressure.h"
@@ -829,10 +837,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/s
  #include "ScriptedCreature.h"
  #include "SpellInfo.h"
  #include "zulaman.h"
-@@ -97,14 +100,30 @@
+@@ -97,14 +100,30 @@ struct boss_halazzi : public BossAI
          SetInvincibility(true);
      }
- 
+
 +    ZA25::TankClock _tankClock;
 +
 +    void UpdateAI(uint32 diff) override
@@ -860,8 +868,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/s
 +            });
          EnterPhase(PHASE_LYNX);
      }
- 
-@@ -120,7 +139,7 @@
+
+@@ -120,7 +139,7 @@ struct boss_halazzi : public BossAI
          }
          else if (_phase == PHASE_HUMAN)
          {
@@ -870,7 +878,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/s
                  EnterPhase(PHASE_MERGE);
          }
      }
-@@ -128,7 +147,11 @@
+@@ -128,7 +147,11 @@ struct boss_halazzi : public BossAI
      void SpellHit(Unit*, SpellInfo const* spell) override
      {
          if (spell->Id == SPELL_TRANSFORM_DUMMY)
@@ -880,9 +888,9 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/s
 +                me->SetFullHealth();
 +        }
      }
- 
+
      void JustSummoned(Creature* summon) override
-@@ -213,7 +236,7 @@
+@@ -213,7 +236,7 @@ struct boss_halazzi : public BossAI
                  }).Schedule(12s, GROUP_HUMAN, [this](TaskContext context)
                  {
                      DoCastSelf(SPELL_SUMMON_TOTEM);
@@ -891,7 +899,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/s
                  });
                  break;
              case PHASE_MERGE:
-@@ -243,7 +266,7 @@
+@@ -243,7 +266,7 @@ struct boss_halazzi : public BossAI
                                      scheduler.Schedule(12s, GROUP_LYNX, [this](TaskContext context)
                                      {
                                          DoCastSelf(SPELL_SUMMON_TOTEM);
@@ -900,21 +908,22 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_halazzi.cpp b/src/s
                                      });
                                  }
                              }
-@@ -267,7 +290,7 @@
- 
+@@ -267,7 +290,7 @@ struct boss_halazzi : public BossAI
+
      void DoAction(int32 actionId) override
      {
 -        if (actionId == ACTION_MERGE)
 +        if (actionId == ACTION_MERGE && (!ZA25::Active(me) || _phase == PHASE_HUMAN))
              EnterPhase(PHASE_MERGE);
      }
- 
+
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp
+index 6951b54..1530d76 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp
 @@ -16,6 +16,9 @@
   */
- 
+
  #include "CreatureScript.h"
 +#include "ZA25.h"
 +#include "ZA10Pressure.h"
@@ -922,10 +931,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp b/src/s
  #include "ScriptedCreature.h"
  #include "SpellAuraEffects.h"
  #include "SpellScript.h"
-@@ -270,9 +273,29 @@
+@@ -270,9 +273,29 @@ struct boss_hexlord_malacrass : public BossAI
          }
      }
- 
+
 +    ZA25::TankClock _tankClock;
 +
 +    void UpdateAI(uint32 diff) override
@@ -952,8 +961,8 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp b/src/s
          Talk(SAY_AGGRO);
          summons.DoForAllSummons([&](WorldObject* summon)
          {
-@@ -282,6 +305,19 @@
- 
+@@ -282,6 +305,19 @@ struct boss_hexlord_malacrass : public BossAI
+
          ScheduleTimedEvent(30s, [&]{
              scheduler.CancelGroup(GROUP_CLASS_ABILITY);
 +            if (ZA25::Active(me))
@@ -972,21 +981,22 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_hexlord.cpp b/src/s
              DoCastSelf(SPELL_SPIRIT_BOLTS);
              // Delay Drain Power if it's currently within 10s of being cast
              // TODO: see what is wrong with GetNextGroupOccurrence as the timers don't seem correct on resets
-@@ -308,7 +344,7 @@
+@@ -308,7 +344,7 @@ struct boss_hexlord_malacrass : public BossAI
                      }
                  }
              });
 -        }, 40s);
 +        }, ZA25::Active(me) ? 32s : 40s);
      }
- 
+
      void UseAbility()
 diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp
+index 730bb93..48151d0 100644
 --- a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp
 +++ b/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp
 @@ -16,6 +16,9 @@
   */
- 
+
  #include "CreatureGroups.h"
 +#include "ZA25.h"
 +#include "ZA10Pressure.h"
@@ -994,10 +1004,10 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/se
  #include "CreatureScript.h"
  #include "Player.h"
  #include "ScriptedCreature.h"
-@@ -151,8 +154,17 @@
+@@ -151,8 +154,17 @@ struct boss_zuljin : public BossAI
              formation->RespawnFormation(true);
      }
- 
+
 +    ZA25::TankClock _tankClock;
 +
 +    void UpdateAI(uint32 diff) override
@@ -1011,14 +1021,14 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/se
 +        _tankClock = {};
          _JustEngagedWith(who);
          DoZoneInCombat();
- 
-@@ -173,11 +185,18 @@
+
+@@ -173,11 +185,18 @@ struct boss_zuljin : public BossAI
          me->m_Events.AddEventAtOffset([&]() {
              DoCastSelf(SPELL_BERSERK, true);
              Talk(SAY_BERSERK);
 -        }, 10min);
 +        }, ZA25::Active(me) ? 9min : 10min);
- 
+
          // Phase 2: Bear Form.
          ScheduleHealthCheckEvent({ 80 }, [&] {
              EnterPhase(PHASE_BEAR);
@@ -1032,7 +1042,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/se
              ScheduleTimedEvent(8s, [&] {
                  DoCastAOE(SPELL_CREEPING_PARALYSIS);
              }, 26s, 30s);
-@@ -192,6 +211,13 @@
+@@ -192,6 +211,13 @@ struct boss_zuljin : public BossAI
          // Phase 3: Eagle Form.
          ScheduleHealthCheckEvent({ 60 }, [&] {
              EnterPhase(PHASE_EAGLE);
@@ -1044,11 +1054,11 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/se
 +                    context.Repeat(Milliseconds(ZA25::PulseInterval(me->GetEntry())));
 +                });
          });
- 
+
          // Phase 4: Lynx Form.
-@@ -237,13 +263,32 @@
+@@ -237,13 +263,32 @@ struct boss_zuljin : public BossAI
              }, 12s, 26s);
- 
+
              ScheduleTimedEvent(11s, 42s, [&] {
 -                DoCastRandomTarget(SPELL_SUMMON_PILLAR);
 +                if (!ZA25::Active(me))
@@ -1061,7 +1071,7 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/se
 +                        DoCast(player, SPELL_SUMMON_PILLAR, true);
 +                }
              }, 5s, 25s);
- 
+
              ScheduleTimedEvent(16s, 26s, [&] {
                  DoCastAOE(SPELL_FLAME_BREATH);
              }, 6s, 25s);
@@ -1078,5 +1088,5 @@ diff --git a/src/server/scripts/EasternKingdoms/ZulAman/boss_zuljin.cpp b/src/se
 +                });
 +            });
      }
- 
+
      void EnterEvadeMode(EvadeReason /*why*/) override

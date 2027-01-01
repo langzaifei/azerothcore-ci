@@ -14,7 +14,7 @@ index c2f7bfd..10057f7 100644
 @@ -50,6 +52,21 @@ bool BGJoinAction::Execute(Event /*event*/)
              if (i != ratedList.end())
                  isRated = true;
- 
+
 +            if (isRated && PlayerbotThreadContext::OtherMapsMayRun())
 +            {
 +                // Gathering the team regroups, resets and teleports members on other maps, which only the world
@@ -32,11 +32,11 @@ index c2f7bfd..10057f7 100644
 +
              if (isRated && !gatherArenaTeam(type))
                  return false;
- 
+
 @@ -65,6 +82,20 @@ bool BGJoinAction::Execute(Event /*event*/)
      return JoinQueue(queueType);
  }
- 
+
 +// The rated arena part of Execute, run on the world thread
 +bool BGJoinAction::JoinRatedArena(ArenaType type, BattlegroundQueueTypeId queueTypeId)
 +{
@@ -63,7 +63,7 @@ index 79c8400..5cf567a 100644
      bool Execute(Event event) override;
      virtual bool gatherArenaTeam(ArenaType type);
 +    bool JoinRatedArena(ArenaType type, BattlegroundQueueTypeId queueTypeId);
- 
+
  protected:
      bool JoinQueue(uint32 type);
 diff --git a/src/Ai/Base/Actions/CheckMailAction.cpp b/src/Ai/Base/Actions/CheckMailAction.cpp
@@ -72,7 +72,7 @@ index 672cf53..0ddbb98 100644
 +++ b/src/Ai/Base/Actions/CheckMailAction.cpp
 @@ -5,12 +5,35 @@
   */
- 
+
  #include "CheckMailAction.h"
 +#include "AiObjectContext.h"
  #include "Event.h"
@@ -81,7 +81,7 @@ index 672cf53..0ddbb98 100644
  #include "PlayerbotAIConfig.h"
 +#include "PlayerbotThreadContext.h"
 +#include "PlayerbotWorldThread.h"
- 
+
  bool CheckMailAction::Execute(Event /*event*/)
 +{
 +    // Mail from a real player may be sent back to them, and they are told about guild task progress, but they may be
@@ -111,11 +111,11 @@ index f2bb617..6c5be8f 100644
 --- a/src/Ai/Base/Actions/CheckMailAction.h
 +++ b/src/Ai/Base/Actions/CheckMailAction.h
 @@ -21,6 +21,7 @@ public:
- 
+
      bool Execute(Event event) override;
      bool isUseful() override;
 +    bool CheckMail();
- 
+
  private:
      void ProcessMail(Mail* mail, Player* owner, CharacterDatabaseTransaction trans);
 diff --git a/src/Ai/Base/Actions/GuildBankAction.cpp b/src/Ai/Base/Actions/GuildBankAction.cpp
@@ -127,18 +127,18 @@ index e97466a..a8e9fc5 100644
  #include "GuildMgr.h"
  #include "PlayerbotAI.h"
 +#include "PlayerbotWorldThread.h"
- 
+
  bool GuildBankAction::Execute(Event event)
  {
 @@ -55,9 +56,6 @@ bool GuildBankAction::Execute(std::string const text, GameObject* bank)
- 
+
  bool GuildBankAction::MoveFromCharToBank(Item* item, GameObject* /*bank*/)
  {
 -    uint32 playerSlot = item->GetSlot();
 -    uint32 playerBag = item->GetBagSlot();
 -
      std::ostringstream out;
- 
+
      Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
 @@ -70,7 +68,17 @@ bool GuildBankAction::MoveFromCharToBank(Item* item, GameObject* /*bank*/)
      else
@@ -157,20 +157,25 @@ index e97466a..a8e9fc5 100644
 +                    guild->SwapItemsWithInventory(bot, false, 0, 255, item->GetBagSlot(), item->GetSlot(), 0);
 +            });
      }
- 
+
      botAI->TellMaster(out);
 diff --git a/src/Ai/Base/Actions/LootRollAction.cpp b/src/Ai/Base/Actions/LootRollAction.cpp
-index de876a9..54aba90 100644
+index ca1531c..51647fe 100644
 --- a/src/Ai/Base/Actions/LootRollAction.cpp
 +++ b/src/Ai/Base/Actions/LootRollAction.cpp
-@@ -11,8 +11,42 @@
+@@ -11,6 +11,8 @@
  #include "LootAction.h"
  #include "ObjectMgr.h"
  #include "PlayerbotAIConfig.h"
 +#include "PlayerbotThreadContext.h"
 +#include "PlayerbotWorldThread.h"
  #include "Playerbots.h"
- 
+ #include "RandomItemMgr.h"
+
+@@ -26,6 +28,38 @@ static bool BotWantsToken(ItemTemplate const* proto, Player* bot, ItemUsage usag
+     return usage == ITEM_USAGE_EQUIP || usage == ITEM_USAGE_REPLACE || usage == ITEM_USAGE_BAD_EQUIP;
+ }
+
 +// Votes are group state, which the core changes on the world thread (CMSG_LOOT_ROLL). The core counts every call,
 +// and the bot may decide again before a queued vote is counted, so there only a vote still missing is counted.
 +static void CountRollVote(Player* bot, Group* group, ObjectGuid rollGuid, RollVote vote)
@@ -206,7 +211,7 @@ index de876a9..54aba90 100644
  bool LootRollAction::Execute(Event /*event*/)
  {
      Group* group = bot->GetGroup();
-@@ -104,10 +138,10 @@ bool LootRollAction::Execute(Event /*event*/)
+@@ -115,10 +149,10 @@ bool LootRollAction::Execute(Event /*event*/)
          {
              case MASTER_LOOT:
              case FREE_FOR_ALL:
@@ -219,21 +224,20 @@ index de876a9..54aba90 100644
                  break;
          }
          voted = true;
-@@ -184,7 +218,7 @@ bool MasterLootRollAction::Execute(Event event)
+@@ -200,7 +234,7 @@ bool MasterLootRollAction::Execute(Event event)
      if (!group)
          return false;
- 
+
 -    group->CountRollVote(bot->GetGUID(), creatureGuid, CalculateRollVote(proto));
 +    CountRollVote(bot, group, creatureGuid, CalculateRollVote(proto));
- 
+
      return true;
  }
 diff --git a/src/Ai/Base/Actions/RtiAction.cpp b/src/Ai/Base/Actions/RtiAction.cpp
-index 46efb91..2e1cda4 100644
+index 852e9cc..fdcc09d 100644
 --- a/src/Ai/Base/Actions/RtiAction.cpp
 +++ b/src/Ai/Base/Actions/RtiAction.cpp
-@@ -6,7 +6,8 @@
- 
+@@ -7,6 +7,7 @@
  #include "RtiAction.h"
  #include "Event.h"
  #include "PlayerbotRepository.h"
@@ -241,8 +245,8 @@ index 46efb91..2e1cda4 100644
  #include "Playerbots.h"
  #include "RtiTargetValue.h"
  #include "Strategy.h"
-@@ -104,6 +105,6 @@ bool MarkRtiAction::Execute(Event /*event*/)
- 
+@@ -106,6 +107,6 @@ bool MarkRtiAction::Execute(Event /*event*/)
+
      std::string const rti = AI_VALUE(std::string, "rti");
      uint8 index = RtiTargetValue::GetRtiIndex(rti);
 -    group->SetTargetIcon(index, bot->GetGUID(), target->GetGUID());
@@ -260,7 +264,7 @@ index 8657a1f..f68e3bc 100644
 +#include "PlayerbotThreadContext.h"
 +#include "PlayerbotWorldThread.h"
  #include "Playerbots.h"
- 
+
 +// Mail to an online receiver is added to that player, who may be on another map, so it is delivered on the world
 +// thread, where the core sends a client's mail (CMSG_SEND_MAIL). Delivery does not wait on the bot staying online:
 +// the money and items have already left it.
@@ -293,7 +297,7 @@ index 8657a1f..f68e3bc 100644
 -
 -        CharacterDatabase.CommitTransaction(trans);
 +        SendMail(draft, trans, receiver, bot);
- 
+
          std::ostringstream out;
          botAI->TellMaster(PlayerbotTextMgr::instance().GetBotTextOrDefault(
 @@ -170,9 +191,7 @@ bool SendMailAction::Execute(Event event)
@@ -304,7 +308,7 @@ index 8657a1f..f68e3bc 100644
 -
 -            CharacterDatabase.CommitTransaction(trans);
 +            SendMail(draft, trans, receiver, bot);
- 
+
              std::ostringstream out;
              out << PlayerbotTextMgr::instance().GetBotTextOrDefault(
 diff --git a/src/Ai/Dungeon/FoS/FoSActions.cpp b/src/Ai/Dungeon/FoS/FoSActions.cpp
@@ -312,13 +316,13 @@ index 0d6d6b6..5da591f 100644
 --- a/src/Ai/Dungeon/FoS/FoSActions.cpp
 +++ b/src/Ai/Dungeon/FoS/FoSActions.cpp
 @@ -6,6 +6,7 @@
- 
+
  #include "FoSActions.h"
  #include "FoSTriggers.h"
 +#include "PlayerbotWorldThread.h"
  #include "Playerbots.h"
  #include "ThreatHelpers.h"
- 
+
 @@ -42,7 +43,7 @@ bool AttackCorruptedSoulFragmentAction::Execute(Event /*event*/)
                  ObjectGuid currentSkullGuid = group->GetTargetIcon(7);
                  if (currentSkullGuid.IsEmpty() || currentSkullGuid != unit->GetGUID())
@@ -348,16 +352,16 @@ index 9fe54c2..4bd711b 100644
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, SKULL_RAID_ICON, ObjectGuid::Empty);
                  markedUnit = nullptr;
              }
- 
+
              // Mark alive empowered prince if needed
              if (!markedUnit)
 -                group->SetTargetIcon(SKULL_RAID_ICON, bot->GetGUID(), empoweredPrince->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, SKULL_RAID_ICON, empoweredPrince->GetGUID());
          }
      }
- 
+
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp b/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp
-index 551e8f5..eecd98c 100644
+index 775959a..64c18fe 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_GSB.cpp
 @@ -11,6 +11,7 @@
@@ -369,7 +373,7 @@ index 551e8f5..eecd98c 100644
  #include "RtiValue.h"
  #include "Vehicle.h"
 @@ -753,7 +754,7 @@ bool IccGunshipRocketJumpAction::Execute(Event /*event*/)
- 
+
                      if (nextAdd)
                      {
 -                        group->SetTargetIcon(STAR_ICON_INDEX, bot->GetGUID(), nextAdd->GetGUID());
@@ -378,21 +382,21 @@ index 551e8f5..eecd98c 100644
                                                 nextAdd->GetPositionY(),
                                                 nextAdd->GetPositionZ());
 @@ -955,7 +956,7 @@ bool IccGunshipRocketJumpAction::CleanupSkullIcon(uint8 skullIconIndex)
- 
+
      Unit* skullTarget = ObjectAccessor::GetUnit(*bot, currentSkullTarget);
      if (!skullTarget || !skullTarget->IsAlive())
 -        group->SetTargetIcon(skullIconIndex, bot->GetGUID(), ObjectGuid::Empty);
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, skullIconIndex, ObjectGuid::Empty);
- 
+
      return false;
  }
 @@ -967,7 +968,7 @@ bool IccGunshipRocketJumpAction::UpdateBossSkullIcon(Unit* boss, uint8 skullIcon
          return false;
- 
+
      if (group->GetTargetIcon(skullIconIndex) != boss->GetGUID())
 -        group->SetTargetIcon(skullIconIndex, bot->GetGUID(), boss->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, skullIconIndex, boss->GetGUID());
- 
+
      return false;
  }
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LDW.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LDW.cpp
@@ -409,15 +413,15 @@ index 454bc86..b6c9459 100644
  #include "Vehicle.h"
 @@ -681,7 +682,7 @@ bool IccAddsLadyDeathwhisperAction::UpdateRaidTargetIcon(Unit* target)
      bool const shouldUpdate = !currentSkullUnit || !currentSkullUnit->IsAlive() || (targetIsAdd && !currentIsAdd);
- 
+
      if (shouldUpdate)
 -        group->SetTargetIcon(SKULL_ICON_INDEX, bot->GetGUID(), target->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, SKULL_ICON_INDEX, target->GetGUID());
- 
+
      return false;
  }
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
-index f67715a..b2d375d 100644
+index da10cb1..e0896d4 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_LK.cpp
 @@ -11,6 +11,7 @@
@@ -430,7 +434,7 @@ index f67715a..b2d375d 100644
  #include "Vehicle.h"
 @@ -444,9 +445,9 @@ bool IccLichKingWinterAction::Execute(Event /*event*/)
              Unit* markTarget = bestShambling ? bestShambling : bestSpirit;
- 
+
              if (markTarget)
 -                group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), markTarget->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, markTarget->GetGUID());
@@ -439,7 +443,7 @@ index f67715a..b2d375d 100644
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, ObjectGuid::Empty);
          }
      }
- 
+
 @@ -1894,16 +1895,16 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
                  if (nearestRaging)
                  {
@@ -452,12 +456,12 @@ index f67715a..b2d375d 100644
 -                    group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), boss->GetGUID());
 +                    PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, boss->GetGUID());
                  }
- 
+
                  // Cross marker is no longer used for vile windows — clear if set
                  if (!group->GetTargetIcon(CROSS_ICON).IsEmpty())
 -                    group->SetTargetIcon(CROSS_ICON, bot->GetGUID(), ObjectGuid::Empty);
 +                    PlayerbotWorldThread::SetTargetIcon(bot, group, CROSS_ICON, ObjectGuid::Empty);
- 
+
                  // Per-bot RTI: melee non-tanks always target skull (boss or raging)
                  if (PlayerbotAI::IsMelee(bot) && !PlayerbotAI::IsTank(bot))
 @@ -1917,7 +1918,7 @@ bool IccLichKingAddsAction::Execute(Event /*event*/)
@@ -484,13 +488,13 @@ index f67715a..b2d375d 100644
                  }
              }
 @@ -2417,7 +2418,7 @@ bool IccLichKingAddsAction::HandleSpiritMarkingAndTargeting(Difficulty diff, Uni
- 
+
          Unit* toMark = prioritySpirit ? prioritySpirit : nearestSpirit;
          if (toMark && (needNewMark || (prioritySpirit && !markOnTarget)))
 -            group->SetTargetIcon(STAR_ICON, bot->GetGUID(), toMark->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, STAR_ICON, toMark->GetGUID());
      }
- 
+
      // Ranged DPS focus the star target
 @@ -3746,7 +3747,7 @@ bool IccLichKingAddsAction::HandleValkyrMarking(std::vector<Unit*> const& grabbi
              bool const stale = !marked->HasAura(SPELL_HARVEST_SOUL_VALKYR) ||
@@ -500,7 +504,7 @@ index f67715a..b2d375d 100644
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, iconIdx, ObjectGuid::Empty);
          }
      }
- 
+
 @@ -3754,7 +3755,7 @@ bool IccLichKingAddsAction::HandleValkyrMarking(std::vector<Unit*> const& grabbi
      for (size_t i = sorted.size(); i < Icons.size(); ++i)
      {
@@ -508,20 +512,20 @@ index f67715a..b2d375d 100644
 -            group->SetTargetIcon(Icons[i], bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, Icons[i], ObjectGuid::Empty);
      }
- 
+
      // Assign an icon to each active Val'kyr.
 @@ -3772,7 +3773,7 @@ bool IccLichKingAddsAction::HandleValkyrMarking(std::vector<Unit*> const& grabbi
- 
+
          Unit* marked = botAI->GetUnit(group->GetTargetIcon(iconIdx));
          if (!marked || marked != sorted[i])
 -            group->SetTargetIcon(iconIdx, bot->GetGUID(), sorted[i]->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, iconIdx, sorted[i]->GetGUID());
      }
- 
+
      return true;
 @@ -4273,11 +4274,11 @@ bool IccLichKingAddsAction::HandleIceSphereMechanics()
          }
- 
+
          if (nearestSphere)
 -            group->SetTargetIcon(SPHERE_ICON, bot->GetGUID(), nearestSphere->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, SPHERE_ICON, nearestSphere->GetGUID());
@@ -532,7 +536,7 @@ index f67715a..b2d375d 100644
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, SPHERE_ICON, ObjectGuid::Empty);
              return false;
          }
- 
+
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_LM.cpp b/src/Ai/Raid/ICC/Action/ICCActions_LM.cpp
 index eb86a60..beded07 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_LM.cpp
@@ -546,13 +550,13 @@ index eb86a60..beded07 100644
  #include "RtiValue.h"
  #include "Vehicle.h"
 @@ -322,7 +323,7 @@ bool IccSpikeAction::HandleSpikeMarking(std::vector<Unit*> const& spikes, Unit*
- 
+
          Unit* marked = botAI->GetUnit(iconGuid);
          if (marked && !marked->IsAlive())
 -            group->SetTargetIcon(iconIdx, bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, iconIdx, ObjectGuid::Empty);
      }
- 
+
      // Check if the only spike left is a tank spike
 @@ -333,13 +334,13 @@ bool IccSpikeAction::HandleSpikeMarking(std::vector<Unit*> const& spikes, Unit*
      {
@@ -560,15 +564,15 @@ index eb86a60..beded07 100644
          if (group->GetTargetIcon(RtiTargetValue::skullIndex) != spikes[0]->GetGUID())
 -            group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), spikes[0]->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, spikes[0]->GetGUID());
- 
+
          if (group->GetTargetIcon(RtiTargetValue::crossIndex) != boss->GetGUID())
 -            group->SetTargetIcon(RtiTargetValue::crossIndex, bot->GetGUID(), boss->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::crossIndex, boss->GetGUID());
- 
+
          if (!group->GetTargetIcon(RtiTargetValue::starIndex).IsEmpty())
 -            group->SetTargetIcon(RtiTargetValue::starIndex, bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::starIndex, ObjectGuid::Empty);
- 
+
          return true;
      }
 @@ -348,7 +349,7 @@ bool IccSpikeAction::HandleSpikeMarking(std::vector<Unit*> const& spikes, Unit*
@@ -578,7 +582,7 @@ index eb86a60..beded07 100644
 -            group->SetTargetIcon(Icons[i], bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, Icons[i], ObjectGuid::Empty);
      }
- 
+
      // Assign Skull/Cross/Star to each alive spike
 @@ -356,7 +357,7 @@ bool IccSpikeAction::HandleSpikeMarking(std::vector<Unit*> const& spikes, Unit*
      {
@@ -587,7 +591,7 @@ index eb86a60..beded07 100644
 -            group->SetTargetIcon(iconIdx, bot->GetGUID(), spikes[i]->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, iconIdx, spikes[i]->GetGUID());
      }
- 
+
      return true;
 @@ -372,12 +373,12 @@ bool IccSpikeAction::HandleNoSpikesMarking(Unit* boss)
      for (uint8 const iconIdx : {uint8(6), uint8(0)})
@@ -596,16 +600,16 @@ index eb86a60..beded07 100644
 -            group->SetTargetIcon(iconIdx, bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, iconIdx, ObjectGuid::Empty);
      }
- 
+
      // Skull on boss
      if (group->GetTargetIcon(RtiTargetValue::skullIndex) != boss->GetGUID())
 -        group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), boss->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, boss->GetGUID());
- 
+
      // Per-bot context value -- every bot needs this for its own ChooseTarget.
      context->GetValue<std::string>("rti")->Set("skull");
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_PP.cpp b/src/Ai/Raid/ICC/Action/ICCActions_PP.cpp
-index 12f09b6..642246c 100644
+index 81bad57..e81ef46 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_PP.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_PP.cpp
 @@ -11,6 +11,7 @@
@@ -618,15 +622,15 @@ index 12f09b6..642246c 100644
  #include "Vehicle.h"
 @@ -617,10 +618,10 @@ bool IccPutricideVolatileOozeAction::MarkOozeWithSkull(Unit* ooze)
      Unit* markedUnit = botAI->GetUnit(skullGuid);
- 
+
      if (markedUnit && (!markedUnit->IsAlive() || (ooze && markedUnit != ooze)))
 -        group->SetTargetIcon(skullIconId, bot->GetGUID(), ObjectGuid::Empty);
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, skullIconId, ObjectGuid::Empty);
- 
+
      if (ooze && ooze->IsAlive() && (!skullGuid || !markedUnit))
 -        group->SetTargetIcon(skullIconId, bot->GetGUID(), ooze->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, skullIconId, ooze->GetGUID());
- 
+
      return false;
  }
 @@ -1069,7 +1070,7 @@ bool IccPutricideGasCloudAction::HandleGroupAuraSituation(Unit* gasCloud)
@@ -636,7 +640,7 @@ index 12f09b6..642246c 100644
 -            group->SetTargetIcon(skullIconId, bot->GetGUID(), gasCloud->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, skullIconId, gasCloud->GetGUID());
      }
- 
+
      float currentDist = gasCloud ? bot->GetDistance(gasCloud) : 0.0f;
 @@ -1274,7 +1275,7 @@ bool IccPutricideAvoidMalleableGooAction::HandleTankPositioning(Unit* boss)
              ObjectGuid skullGuid = group->GetTargetIcon(skullIconId);
@@ -646,7 +650,7 @@ index 12f09b6..642246c 100644
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, skullIconId, boss->GetGUID());
          }
      }
- 
+
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_SG.cpp b/src/Ai/Raid/ICC/Action/ICCActions_SG.cpp
 index 1a1a897..a5b8101 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_SG.cpp
@@ -666,7 +670,7 @@ index 1a1a897..a5b8101 100644
 -                    group->SetTargetIcon(icon, bot->GetGUID(), ObjectGuid::Empty);
 +                    PlayerbotWorldThread::SetTargetIcon(bot, group, icon, ObjectGuid::Empty);
              }
- 
+
              context->GetValue<std::string>("rti")->Set("skull");
 @@ -310,7 +311,7 @@ bool IccSindragosaGroupPositionAction::HandleNonTankPositioning()
              {
@@ -675,7 +679,7 @@ index 1a1a897..a5b8101 100644
 -                    group->SetTargetIcon(icon, bot->GetGUID(), ObjectGuid::Empty);
 +                    PlayerbotWorldThread::SetTargetIcon(bot, group, icon, ObjectGuid::Empty);
              }
- 
+
              // Each DPS keeps its air phase group mark while that tomb lives,
 @@ -891,7 +892,7 @@ bool IccSindragosaMysticBuffetAction::Execute(Event /*event*/)
      {
@@ -684,7 +688,7 @@ index 1a1a897..a5b8101 100644
 -            group->SetTargetIcon(icon, bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, icon, ObjectGuid::Empty);
      }
- 
+
      constexpr uint8 SKULL_ICON = RtiTargetValue::skullIndex;
 @@ -936,7 +937,7 @@ bool IccSindragosaMysticBuffetAction::Execute(Event /*event*/)
              {
@@ -696,7 +700,7 @@ index 1a1a897..a5b8101 100644
          }
          return false;
 @@ -976,7 +977,7 @@ bool IccSindragosaMysticBuffetAction::Execute(Event /*event*/)
- 
+
          ObjectGuid const currentIcon = group->GetTargetIcon(SKULL_ICON);
          if (!currentIcon.IsEmpty())
 -            group->SetTargetIcon(SKULL_ICON, bot->GetGUID(), ObjectGuid::Empty);
@@ -710,19 +714,19 @@ index 1a1a897..a5b8101 100644
          if (!currentIcon.IsEmpty())
 -            group->SetTargetIcon(iconIndex, bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, iconIndex, ObjectGuid::Empty);
- 
+
          bot->AttackStop();
          return true;
      }
- 
+
      if (!currentIconUnit || !currentIconUnit->IsAlive() || currentIconUnit != tombToMark)
 -        group->SetTargetIcon(iconIndex, bot->GetGUID(), tombToMark->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, iconIndex, tombToMark->GetGUID());
- 
+
      // Let combat actions fire so this bot DPSes the marked tomb
      return false;
 diff --git a/src/Ai/Raid/ICC/Action/ICCActions_VT.cpp b/src/Ai/Raid/ICC/Action/ICCActions_VT.cpp
-index 36de887..5a440bb 100644
+index c019d7f..20d2132 100644
 --- a/src/Ai/Raid/ICC/Action/ICCActions_VT.cpp
 +++ b/src/Ai/Raid/ICC/Action/ICCActions_VT.cpp
 @@ -10,6 +10,7 @@
@@ -741,10 +745,10 @@ index 36de887..5a440bb 100644
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, iconIndex, ObjectGuid::Empty);
          return false;
      }
- 
+
 -    group->SetTargetIcon(iconIndex, bot->GetGUID(), bestTarget->GetGUID());
 +    PlayerbotWorldThread::SetTargetIcon(bot, group, iconIndex, bestTarget->GetGUID());
- 
+
      if (singleMarkMode)
      {
          uint8 const crossIcon = CROSS_ICON;
@@ -753,7 +757,7 @@ index 36de887..5a440bb 100644
 -            group->SetTargetIcon(crossIcon, bot->GetGUID(), ObjectGuid::Empty);
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, crossIcon, ObjectGuid::Empty);
      }
- 
+
      tryDispatchRti(bestTarget->GetGUID());
 @@ -692,11 +693,11 @@ bool IccValithriaGroupAction::Handle10ManGroupLogic()
      if (!bestTarget)
@@ -763,14 +767,14 @@ index 36de887..5a440bb 100644
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, DEFAULT_ICON, ObjectGuid::Empty);
          return false;
      }
- 
+
 -    group->SetTargetIcon(DEFAULT_ICON, bot->GetGUID(), bestTarget->GetGUID());
 +    PlayerbotWorldThread::SetTargetIcon(bot, group, DEFAULT_ICON, bestTarget->GetGUID());
- 
+
      tryDispatchRti(bestTarget->GetGUID());
- 
+
 diff --git a/src/Ai/Raid/ICC/ICCShared.cpp b/src/Ai/Raid/ICC/ICCShared.cpp
-index 98a622b..106f865 100644
+index aacc3c7..a1f02d3 100644
 --- a/src/Ai/Raid/ICC/ICCShared.cpp
 +++ b/src/Ai/Raid/ICC/ICCShared.cpp
 @@ -8,6 +8,7 @@
@@ -782,20 +786,20 @@ index 98a622b..106f865 100644
  #include "ThreatManager.h"
  #include "Timer.h"
 @@ -146,7 +147,7 @@ void IccEnsureIconOn(Player* bot, PlayerbotAI* botAI, int8 icon, Unit* target)
- 
+
      Unit* current = botAI->GetUnit(group->GetTargetIcon(icon));
      if (!current || !current->IsAlive() || current != target)
 -        group->SetTargetIcon(icon, bot->GetGUID(), target->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, icon, target->GetGUID());
  }
- 
+
  void IccApplyHeroicBuffToMember(Player* member, bool applyPainSupp, bool applyNoThreat)
 diff --git a/src/Ai/Raid/MC/MCActions.cpp b/src/Ai/Raid/MC/MCActions.cpp
 index 116160b..cc9ea98 100644
 --- a/src/Ai/Raid/MC/MCActions.cpp
 +++ b/src/Ai/Raid/MC/MCActions.cpp
 @@ -6,6 +6,7 @@
- 
+
  #include "MCActions.h"
  #include "MCHelpers.h"
 +#include "PlayerbotWorldThread.h"
@@ -814,18 +818,18 @@ index 116160b..cc9ea98 100644
 @@ -338,7 +339,7 @@ bool McCoreHoundMarkAction::Execute(Event /*event*/)
      if (!target)
          return false;
- 
+
 -    bot->GetGroup()->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), target->GetGUID());
 +    PlayerbotWorldThread::SetTargetIcon(bot, bot->GetGroup(), RtiTargetValue::skullIndex, target->GetGUID());
      return true;
  }
- 
+
 diff --git a/src/Ai/Raid/RS/Action/RSActions_BAL.cpp b/src/Ai/Raid/RS/Action/RSActions_BAL.cpp
 index df3c6fe..282359e 100644
 --- a/src/Ai/Raid/RS/Action/RSActions_BAL.cpp
 +++ b/src/Ai/Raid/RS/Action/RSActions_BAL.cpp
 @@ -6,6 +6,7 @@
- 
+
  #include "NearestNpcsValue.h"
  #include "ObjectAccessor.h"
 +#include "PlayerbotWorldThread.h"
@@ -839,14 +843,14 @@ index df3c6fe..282359e 100644
 -                group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), boss->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, boss->GetGUID());
          }
- 
+
          if (boss->GetVictim() != bot)
 diff --git a/src/Ai/Raid/RS/Action/RSActions_HAL.cpp b/src/Ai/Raid/RS/Action/RSActions_HAL.cpp
 index 5a0b471..d2cf34b 100644
 --- a/src/Ai/Raid/RS/Action/RSActions_HAL.cpp
 +++ b/src/Ai/Raid/RS/Action/RSActions_HAL.cpp
 @@ -6,6 +6,7 @@
- 
+
  #include "ObjectAccessor.h"
  #include "Pet.h"
 +#include "PlayerbotWorldThread.h"
@@ -855,11 +859,11 @@ index 5a0b471..d2cf34b 100644
  #include "RSScripts.h"
 @@ -84,16 +85,16 @@ bool RsHalionTankPositionAction::Execute(Event )
          }
- 
+
          if (skullTarget && group->GetTargetIcon(RtiTargetValue::skullIndex) != skullTarget->GetGUID())
 -            group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), skullTarget->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, skullTarget->GetGUID());
- 
+
          if (!adds.empty())
          {
              if (group->GetTargetIcon(RtiTargetValue::starIndex) != boss->GetGUID())
@@ -872,7 +876,7 @@ index 5a0b471..d2cf34b 100644
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::starIndex, ObjectGuid::Empty);
          }
      }
- 
+
 @@ -486,7 +487,7 @@ bool RsHalionP2TankPositionAction::Execute(Event )
      if (Group* group = bot->GetGroup())
      {
@@ -880,7 +884,7 @@ index 5a0b471..d2cf34b 100644
 -            group->SetTargetIcon(RtiTargetValue::crossIndex, bot->GetGUID(), boss->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::crossIndex, boss->GetGUID());
      }
- 
+
      if (botAI->HasCheat(BotCheatMask::raid))
 diff --git a/src/Ai/Raid/RS/RSShared.h b/src/Ai/Raid/RS/RSShared.h
 index 370b14a..dea3b5e 100644
@@ -896,15 +900,15 @@ index 370b14a..dea3b5e 100644
  #include "ThreatManager.h"
 @@ -102,7 +103,7 @@ inline void RsUpdateSkullMarker(Player* bot, Unit* priorityAdd)
          return;
- 
+
      if (group->GetTargetIcon(RtiTargetValue::skullIndex) != priorityAdd->GetGUID())
 -        group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), priorityAdd->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, priorityAdd->GetGUID());
  }
- 
+
  #endif
 diff --git a/src/Ai/Raid/Uld/UldActions.cpp b/src/Ai/Raid/Uld/UldActions.cpp
-index 90f2be3..9be347c 100644
+index ac9056b..9a37cdf 100644
 --- a/src/Ai/Raid/Uld/UldActions.cpp
 +++ b/src/Ai/Raid/Uld/UldActions.cpp
 @@ -15,6 +15,7 @@
@@ -916,7 +920,7 @@ index 90f2be3..9be347c 100644
  #include "Position.h"
  #include "RtiTargetValue.h"
 @@ -536,7 +537,7 @@ bool RazorscaleAvoidSentinelAction::Execute(Event /*event*/)
- 
+
                      // If there's no skull set yet, or the skull is on a different target, set the sentinel
                      if (!currentSkullTarget || (lowestHealthSentinel->GetGUID() != currentSkullTarget))
 -                        group->SetTargetIcon(skullIndex, bot->GetGUID(), lowestHealthSentinel->GetGUID());
@@ -925,14 +929,14 @@ index 90f2be3..9be347c 100644
                  break;  // Stop after finding the first valid bot tank
              }
 @@ -552,7 +553,7 @@ bool RazorscaleAvoidSentinelAction::Execute(Event /*event*/)
- 
+
              // If there's no skull set yet, or the skull is on a different target, set the sentinel
              if (!currentSkullTarget || (lowestHealthSentinel->GetGUID() != currentSkullTarget))
 -                group->SetTargetIcon(skullIndex, bot->GetGUID(), lowestHealthSentinel->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, skullIndex, lowestHealthSentinel->GetGUID());
          }
      }
- 
+
 @@ -744,7 +745,7 @@ bool RazorscaleIgnoreBossAction::Execute(Event /*event*/)
          {
              if (PlayerbotAI::IsAssistTankOfIndex(bot, i) && GET_PLAYERBOT_AI(bot))  // Bot is a valid tank
@@ -950,7 +954,7 @@ index 90f2be3..9be347c 100644
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, moonIndex, boss->GetGUID());
          SetNextMovementDelay(1000);
      }
- 
+
 @@ -870,7 +871,7 @@ bool RazorscaleGroundedAction::Execute(Event /*event*/)
                  // If the moon marker is set to the boss, reset it
                  if (currentMoonTarget == boss->GetGUID())
@@ -978,11 +982,11 @@ index 90f2be3..9be347c 100644
                      if (targetToCcMark)
 -                        group->SetTargetIcon(moonIndex, bot->GetGUID(), targetToCcMark->GetGUID());
 +                        PlayerbotWorldThread::SetTargetIcon(bot, group, moonIndex, targetToCcMark->GetGUID());
- 
+
                      if (additionalTargetToMark)
 -                        group->SetTargetIcon(crossIndex, bot->GetGUID(), additionalTargetToMark->GetGUID());
 +                        PlayerbotWorldThread::SetTargetIcon(bot, group, crossIndex, additionalTargetToMark->GetGUID());
- 
+
                      return true;
                  }
 @@ -1257,12 +1258,12 @@ bool KologarnMarkDpsTargetAction::Execute(Event /*event*/)
@@ -994,11 +998,11 @@ index 90f2be3..9be347c 100644
              if (targetToCcMark)
 -                group->SetTargetIcon(moonIndex, bot->GetGUID(), targetToCcMark->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, moonIndex, targetToCcMark->GetGUID());
- 
+
              if (additionalTargetToMark)
 -                group->SetTargetIcon(crossIndex, bot->GetGUID(), additionalTargetToMark->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, crossIndex, additionalTargetToMark->GetGUID());
- 
+
              return true;
          }
 @@ -1277,12 +1278,12 @@ bool KologarnMarkDpsTargetAction::Execute(Event /*event*/)
@@ -1010,15 +1014,15 @@ index 90f2be3..9be347c 100644
                      if (targetToCcMark)
 -                        group->SetTargetIcon(moonIndex, bot->GetGUID(), targetToCcMark->GetGUID());
 +                        PlayerbotWorldThread::SetTargetIcon(bot, group, moonIndex, targetToCcMark->GetGUID());
- 
+
                      if (additionalTargetToMark)
 -                        group->SetTargetIcon(crossIndex, bot->GetGUID(), additionalTargetToMark->GetGUID());
 +                        PlayerbotWorldThread::SetTargetIcon(bot, group, crossIndex, additionalTargetToMark->GetGUID());
- 
+
                      return true;
                  }
-@@ -1623,8 +1624,8 @@ bool FreyaMarkDpsTargetAction::Execute(Event /*event*/)
- 
+@@ -1614,8 +1615,8 @@ bool FreyaMarkDpsTargetAction::Execute(Event /*event*/)
+
                      if (!currentSkullTarget || (targetToMark->GetGUID() != currentSkullTarget))
                      {
 -                        group->SetTargetIcon(skullIndex, bot->GetGUID(), targetToMark->GetGUID());
@@ -1028,8 +1032,8 @@ index 90f2be3..9be347c 100644
                          return true;
                      }
                  }
-@@ -1641,8 +1642,8 @@ bool FreyaMarkDpsTargetAction::Execute(Event /*event*/)
- 
+@@ -1632,8 +1633,8 @@ bool FreyaMarkDpsTargetAction::Execute(Event /*event*/)
+
              if (!currentSkullTarget || (targetToMark->GetGUID() != currentSkullTarget))
              {
 -                group->SetTargetIcon(skullIndex, bot->GetGUID(), targetToMark->GetGUID());
@@ -1039,14 +1043,14 @@ index 90f2be3..9be347c 100644
                  botAI->GetAiObjectContext()->GetValue<std::string>("rti")->Set("square");
                  return true;
              }
-@@ -1723,13 +1724,13 @@ bool ThorimMarkDpsTargetAction::Execute(Event /*event*/)
+@@ -1714,13 +1715,13 @@ bool ThorimMarkDpsTargetAction::Execute(Event /*event*/)
      Unit* boss = AI_VALUE2(Unit*, "find target", "thorim");
      if (!currentMoonUnit && boss && boss->IsAlive() && boss->GetPositionZ() > ULDUAR_THORIM_AXIS_Z_FLOOR_THRESHOLD)
      {
 -        group->SetTargetIcon(RtiTargetValue::moonIndex, bot->GetGUID(), boss->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::moonIndex, boss->GetGUID());
      }
- 
+
      if (currentMoonUnit && boss && currentMoonUnit->GetEntry() == boss->GetEntry() &&
          boss->GetPositionZ() < ULDUAR_THORIM_AXIS_Z_FLOOR_THRESHOLD)
      {
@@ -1054,33 +1058,33 @@ index 90f2be3..9be347c 100644
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, boss->GetGUID());
          return true;
      }
- 
-@@ -1792,13 +1793,13 @@ bool ThorimMarkDpsTargetAction::Execute(Event /*event*/)
- 
+
+@@ -1783,13 +1784,13 @@ bool ThorimMarkDpsTargetAction::Execute(Event /*event*/)
+
      if (PlayerbotAI::IsMainTank(bot))
      {
 -        group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), targetToMark->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, targetToMark->GetGUID());
          return true;
      }
- 
+
      if (PlayerbotAI::IsAssistTankOfIndex(bot, 0))
      {
 -        group->SetTargetIcon(RtiTargetValue::crossIndex, bot->GetGUID(), targetToMark->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::crossIndex, targetToMark->GetGUID());
          return true;
      }
- 
-@@ -2306,16 +2307,16 @@ bool MimironAerialCommandUnitAction::Execute(Event /*event*/)
+
+@@ -2297,16 +2298,16 @@ bool MimironAerialCommandUnitAction::Execute(Event /*event*/)
              return false;
- 
+
          if (bombBot)
 -            group->SetTargetIcon(RtiTargetValue::crossIndex, bot->GetGUID(), bombBot->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::crossIndex, bombBot->GetGUID());
          else if (boss)
 -            group->SetTargetIcon(RtiTargetValue::crossIndex, bot->GetGUID(), boss->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::crossIndex, boss->GetGUID());
- 
+
          if (assaultBot)
          {
              ObjectGuid skullTarget = group->GetTargetIcon(RtiTargetValue::skullIndex);
@@ -1089,18 +1093,18 @@ index 90f2be3..9be347c 100644
 -                group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), assaultBot->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, assaultBot->GetGUID());
          }
- 
+
          return true;
-@@ -2434,7 +2435,7 @@ bool MimironPhase4MarkDpsAction::Execute(Event /*event*/)
+@@ -2425,7 +2426,7 @@ bool MimironPhase4MarkDpsAction::Execute(Event /*event*/)
          if (aerialCommandUnit && aerialCommandUnit->GetHealth() > highestHealth)
              highestHealthUnit = aerialCommandUnit;
- 
+
 -        group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), highestHealthUnit->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, highestHealthUnit->GetGUID());
          if (highestHealthUnit == leviathanMkII)
          {
              if (AI_VALUE(std::string, "rti") == "skull")
-@@ -2442,7 +2443,7 @@ bool MimironPhase4MarkDpsAction::Execute(Event /*event*/)
+@@ -2433,7 +2434,7 @@ bool MimironPhase4MarkDpsAction::Execute(Event /*event*/)
          }
          else
          {
@@ -1109,7 +1113,7 @@ index 90f2be3..9be347c 100644
              if (AI_VALUE(std::string, "rti") != "cross")
                  botAI->GetAiObjectContext()->GetValue<std::string>("rti")->Set("cross");
          }
-@@ -2589,7 +2590,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
+@@ -2580,7 +2581,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
          Creature* yogg_saron = bot->FindNearestCreature(NPC_YOGG_SARON, 200.0f, true);
          if (!currentMoonTarget || currentMoonTarget != yogg_saron->GetGUID())
          {
@@ -1117,26 +1121,26 @@ index 90f2be3..9be347c 100644
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::moonIndex, yogg_saron->GetGUID());
              return true;
          }
- 
-@@ -2612,7 +2613,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
+
+@@ -2603,7 +2604,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
                  return false;
          }
- 
+
 -        group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), nextPossibleTarget->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, nextPossibleTarget->GetGUID());
      }
      else if (yoggSaronTrigger.IsPhase3())
      {
-@@ -2652,7 +2653,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
+@@ -2643,7 +2644,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
              if (botAI->HasCheat(BotCheatMask::raid))
                  lowestHealthUnit->Kill(bot, lowestHealthUnit);
              else
 -                group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), lowestHealthUnit->GetGUID());
 +                PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, lowestHealthUnit->GetGUID());
- 
+
              return true;
          }
-@@ -2667,7 +2668,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
+@@ -2658,7 +2659,7 @@ bool YoggSaronMarkTargetAction::Execute(Event /*event*/)
              Unit* yoggsaron = AI_VALUE2(Unit*, "find target", "yogg-saron");
              if (yoggsaron && yoggsaron->IsAlive())
              {
@@ -1145,26 +1149,26 @@ index 90f2be3..9be347c 100644
                  return true;
              }
          }
-@@ -2885,7 +2886,7 @@ bool YoggSaronIllusionRoomAction::SetIllusionRtiTarget(YoggSaronTrigger yoggSaro
+@@ -2876,7 +2877,7 @@ bool YoggSaronIllusionRoomAction::SetIllusionRtiTarget(YoggSaronTrigger yoggSaro
              return false;
- 
+
          uint8 rtiIndex = RtiTargetValue::GetRtiIndex(AI_VALUE(std::string, "rti"));
 -        group->SetTargetIcon(rtiIndex, bot->GetGUID(), nextRtiTarget->GetGUID());
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, rtiIndex, nextRtiTarget->GetGUID());
      }
- 
+
      return true;
-@@ -2906,7 +2907,7 @@ bool YoggSaronIllusionRoomAction::SetBrainRtiTarget(YoggSaronTrigger yoggSaronTr
+@@ -2897,7 +2898,7 @@ bool YoggSaronIllusionRoomAction::SetBrainRtiTarget(YoggSaronTrigger yoggSaronTr
      if (!brain)
          return false;
- 
+
 -    group->SetTargetIcon(RtiTargetValue::squareIndex, bot->GetGUID(), brain->GetGUID());
 +    PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::squareIndex, brain->GetGUID());
- 
+
      Position entrancePosition = yoggSaronTrigger.GetIllusionRoomEntrancePosition();
- 
+
 diff --git a/src/Ai/Raid/Uld/UldTriggers.cpp b/src/Ai/Raid/Uld/UldTriggers.cpp
-index 9980c15..3352898 100644
+index 0732fb4..adbebe2 100644
 --- a/src/Ai/Raid/Uld/UldTriggers.cpp
 +++ b/src/Ai/Raid/Uld/UldTriggers.cpp
 @@ -10,6 +10,7 @@
@@ -1176,14 +1180,14 @@ index 9980c15..3352898 100644
  #include "RtiTargetValue.h"
  #include "ScriptedCreature.h"
 @@ -822,7 +823,7 @@ bool ThorimMarkDpsTargetTrigger::IsActive()
- 
+
          if (boss->GetPositionZ() < ULDUAR_THORIM_AXIS_Z_FLOOR_THRESHOLD && (!currentSkullUnit || !currentSkullUnit->IsAlive()))
          {
 -            group->SetTargetIcon(RtiTargetValue::skullIndex, bot->GetGUID(), boss->GetGUID());
 +            PlayerbotWorldThread::SetTargetIcon(bot, group, RtiTargetValue::skullIndex, boss->GetGUID());
              return true;
          }
- 
+
 diff --git a/src/Ai/Raid/Uld/Util/UldBossHelper.cpp b/src/Ai/Raid/Uld/Util/UldBossHelper.cpp
 index 2f3d2d4..6a7bb68 100644
 --- a/src/Ai/Raid/Uld/Util/UldBossHelper.cpp
@@ -1199,7 +1203,7 @@ index 2f3d2d4..6a7bb68 100644
 @@ -243,16 +244,26 @@ void RazorscaleBossHelper::AssignRolesBasedOnHealth()
      if (!newMainTank) // Safety check
          return;
- 
+
 -    // Unflag everyone from main tank
 -    for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
 -    {
@@ -1223,13 +1227,13 @@ index 2f3d2d4..6a7bb68 100644
 +                if (member && PlayerbotAI::IsMainTank(member))
 +                    group->SetGroupMemberFlag(member->GetGUID(), false, MEMBER_FLAG_MAINTANK);
 +            }
- 
+
 -    // Assign the single main tank
 -    group->SetGroupMemberFlag(newMainTank->GetGUID(), true, MEMBER_FLAG_MAINTANK);
 +            // Assign the single main tank
 +            group->SetGroupMemberFlag(newMainTankGuid, true, MEMBER_FLAG_MAINTANK);
 +        });
- 
+
      // Yell a message regardless of whether the new main tank is a bot or a real player
      const std::string playerName = newMainTank->GetName();
 diff --git a/src/Ai/Raid/VoA/VoAActions.cpp b/src/Ai/Raid/VoA/VoAActions.cpp
@@ -1416,10 +1420,10 @@ index 0000000..9fd2962
 +
 +#endif
 diff --git a/src/Util/EncounterHelpers.cpp b/src/Util/EncounterHelpers.cpp
-index fbdb213..03198b3 100644
+index 0ce29ca..264dfab 100644
 --- a/src/Util/EncounterHelpers.cpp
 +++ b/src/Util/EncounterHelpers.cpp
-@@ -28,6 +28,7 @@
+@@ -30,6 +30,7 @@
  #include "PathGenerator.h"
  #include "Pet.h"
  #include "PlayerbotTextMgr.h"
@@ -1427,7 +1431,7 @@ index fbdb213..03198b3 100644
  #include "Playerbots.h"
  #include "RogueActions.h"
  #include "RtiTargetValue.h"
-@@ -383,7 +384,7 @@ bool MarkTargetWithIcon(Player* bot, Unit* target, uint8 iconId)
+@@ -421,7 +422,7 @@ bool MarkTargetWithIcon(Player* bot, Unit* target, uint8 iconId)
      ObjectGuid currentGuid = group->GetTargetIcon(iconId);
      if (currentGuid != target->GetGUID())
      {
@@ -1435,8 +1439,8 @@ index fbdb213..03198b3 100644
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, iconId, target->GetGUID());
          return true;
      }
- 
-@@ -448,7 +449,7 @@ bool ClearTargetIcon(Player* bot, uint8 iconId)
+
+@@ -486,7 +487,7 @@ bool ClearTargetIcon(Player* bot, uint8 iconId)
      ObjectGuid currentGuid = group->GetTargetIcon(iconId);
      if (currentGuid != ObjectGuid::Empty)
      {
@@ -1444,4 +1448,4 @@ index fbdb213..03198b3 100644
 +        PlayerbotWorldThread::SetTargetIcon(bot, group, iconId, ObjectGuid::Empty);
          return true;
      }
- 
+

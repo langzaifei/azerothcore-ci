@@ -26,16 +26,31 @@ while read -r repo branch sha; do
   if [[ -f ci/patches_flower/modules/$name.patch ]]; then
     patches+=("ci/patches_flower/modules/$name.patch")
   fi
-  # ALE moved to the Unit* API before the Playerbot core did.
-  if [[ $name == mod-ale ]] &&
-     grep -Fq 'void SetSummonPoint(uint32 mapid,' src/src/server/game/Entities/Player/Player.h &&
-     grep -Fq 'player->SetSummonPoint(summoner);' "$module/src/LuaEngine/methods/PlayerMethods.h"; then
-    patches+=(ci/patches_flower/compat/mod-ale-summon.patch)
+  if [[ $name == mod-ale ]]; then
+    player=src/src/server/game/Entities/Player/Player.h
+    methods=$module/src/LuaEngine/methods/PlayerMethods.h
+    # ALE #416 moved five calls to PlayerMovementMgr ahead of the Playerbot fork.
+    if grep -Fq 'player->GetMovementMgr().SetSummonPoint(summoner);' "$methods" &&
+       ! grep -Fq 'GetMovementMgr()' "$player"; then
+      patches+=(ci/patches_flower/compat/mod-ale-movement.patch)
+    fi
+    # Older cores also need coordinates after the movement patch above.
+    if grep -Fq 'void SetSummonPoint(uint32 mapid,' "$player" &&
+       grep -Fq 'SetSummonPoint(summoner);' "$methods"; then
+      patches+=(ci/patches_flower/compat/mod-ale-summon.patch)
+    fi
+    # Playerbots #3235 removed FindAmmo and IsAccountType and changed canDispel.
+    if grep -Fq 'botAI->FindAmmo()' "$module/src/LuaEngine/methods/Playerbots/PlayerBotAIMethods.h"; then
+      patches+=(ci/patches_flower/compat/mod-ale-playerbots.patch)
+    fi
   fi
   # The system Bash 3.2 on macOS treats an empty array as unset with nounset.
   for patch in ${patches[@]+"${patches[@]}"}; do
     echo "Applying $patch to $name" >&2
-    git -C "$module" apply --index --whitespace=nowarn "$PWD/$patch"
+    if ! git -C "$module" apply --index --whitespace=nowarn "$PWD/$patch"; then
+      echo "::error file=${patch#ci/}::Cannot apply $patch to $repo@$sha" >&2
+      exit 1
+    fi
     (cd ci && sha256sum "${patch#ci/}") >> patches.sha256
   done
 done < modules.lock
