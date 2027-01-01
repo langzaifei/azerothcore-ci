@@ -1,6 +1,6 @@
 Subject: [ZA10] Playerbots AI
 
-优化风暴集合、炸弹避让、宁神射击、分散、治疗与驱散。
+优化风暴集合、炸弹避让、宁神射击、分散、治疗、驱散和劫持者集火。
 仅静态启用 mod-playerbots 时加载，新增策略以 ZA25::Active(bot) 为条件。
 Apply in mod-playerbots. Requires mod-zulaman-reborn.
 
@@ -189,3 +189,38 @@ diff --git a/src/Ai/Base/Value/PartyMemberToDispel.cpp b/src/Ai/Base/Value/Party
      PartyMemberToDispelPredicate predicate(botAI, dispelType, range);
      return FindPartyMember(predicate);
  }
+diff --git a/src/Ai/Base/Value/DpsTargetValue.cpp b/src/Ai/Base/Value/DpsTargetValue.cpp
+--- a/src/Ai/Base/Value/DpsTargetValue.cpp
++++ b/src/Ai/Base/Value/DpsTargetValue.cpp
+@@ -9,4 +9,16 @@
+ #include "Playerbots.h"
+ #include "Strategy.h"
++#include "ZA25.h"
++
++static Unit* AkilzonRescueTarget(Player* bot)
++{
++    if (!ZA25::Active(bot) || !bot->IsInCombat() || bot->GetVehicle() || !PlayerbotAI::IsDps(bot) ||
++        PlayerbotAI::IsTank(bot) || PlayerbotAI::IsHeal(bot))
++        return nullptr;
++    Creature* bird = bot->FindNearestCreature(ZA25::Kidnapper, 65.f, true);
++    if (!bird || !bot->IsValidAttackTarget(bird) || !bot->IsWithinLOSInMap(bird))
++        return nullptr;
++    return PlayerbotAI::IsRanged(bot) || bot->IsWithinMeleeRange(bird) ? bird : nullptr;
++}
+-
++
+ class FindMaxThreatGapTargetStrategy : public FindTargetStrategy
+@@ -273,4 +285,6 @@
+ Unit* DpsTargetValue::Calculate()
+ {
++    if (Unit* rescue = AkilzonRescueTarget(bot))
++        return rescue;
+     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
+     Unit* rti = RtiTargetValue::Calculate();
+@@ -323,4 +337,6 @@
+ Unit* DpsAoeTargetValue::Calculate()
+ {
++    if (Unit* rescue = AkilzonRescueTarget(bot))
++        return rescue;
+     GuidSet const exclusions = GatherStrategyTargetExclusions(botAI, TargetValueExclusionType::DpsTarget);
+     Unit* rti = RtiTargetValue::Calculate();

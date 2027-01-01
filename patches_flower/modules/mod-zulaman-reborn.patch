@@ -407,6 +407,47 @@ new file mode 100644
 +DELIMITER ;
 +CALL za10_world_20261229();
 +DROP PROCEDURE za10_world_20261229;
+diff --git a/data/sql/db-world/2026_12_31_00_zulaman_kidnapper.sql b/data/sql/db-world/2026_12_31_00_zulaman_kidnapper.sql
+new file mode 100644
+--- /dev/null
++++ b/data/sql/db-world/2026_12_31_00_zulaman_kidnapper.sql
+@@ -0,0 +1,36 @@
++-- Akil'zon 10H. Summoned only, with a Wrath passenger seat and the local eagle model.
++SET NAMES utf8mb4;
++DROP PROCEDURE IF EXISTS za10_kidnapper_20261231;
++DELIMITER //
++CREATE PROCEDURE za10_kidnapper_20261231() SQL SECURITY INVOKER
++BEGIN
++ DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END;
++ START TRANSACTION;
++ IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='npc' AND id=924858 AND source_id=24858)
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Missing ZA10 eagle baseline'; END IF;
++ IF NOT EXISTS (SELECT 1 FROM za25_registry WHERE kind='kidnapper' AND id=956882 AND source_id=924858) THEN
++  IF EXISTS (SELECT 1 FROM creature_template WHERE entry=956882)
++     OR EXISTS (SELECT 1 FROM creature_template_model WHERE CreatureID=956882)
++     OR EXISTS (SELECT 1 FROM creature_template_locale WHERE entry=956882)
++     OR EXISTS (SELECT 1 FROM creature_template_movement WHERE CreatureId=956882)
++  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='ZA10 kidnapper entry 956882 already in use'; END IF;
++  INSERT INTO creature_template(entry,name,minlevel,maxlevel,exp,faction,unit_class,unit_flags2,type,type_flags,
++       VehicleId,AIName,HealthModifier,RegenHealth,ExperienceModifier,VerifiedBuild)
++    -- GenerateHealth rounds the stored floating point product up to an integer.
++    SELECT 956882,'Amani Kidnapper',81,81,2,t.faction,1,2048,1,72,532,'NullCreatureAI',119999.75/s.basehp2,0,0,12340
++    FROM creature_template t JOIN creature_classlevelstats s ON s.level=81 AND s.class=1 WHERE t.entry=924858;
++  INSERT INTO creature_template_model(CreatureID,Idx,CreatureDisplayID,DisplayScale,Probability,VerifiedBuild)
++    SELECT 956882,0,CreatureDisplayID,1.8,1,12340 FROM creature_template_model WHERE CreatureID=924858 AND Idx=0;
++  INSERT INTO creature_template_movement(CreatureId,Ground,Swim,Flight) VALUES (956882,0,0,1);
++  INSERT INTO creature_template_locale(entry,locale,Name,Title,VerifiedBuild) VALUES (956882,'zhCN','阿曼尼劫持者','',12340);
++  INSERT INTO za25_registry(kind,id,source_id) VALUES ('kidnapper',956882,924858);
++ END IF;
++ IF NOT EXISTS (SELECT 1 FROM creature_template t JOIN creature_template_model m ON m.CreatureID=t.entry
++    JOIN creature_template_movement v ON v.CreatureId=t.entry JOIN creature_template_locale l ON l.entry=t.entry
++    WHERE t.entry=956882 AND t.VehicleId=532 AND t.AIName='NullCreatureAI' AND m.Idx=0 AND v.Flight=1 AND l.locale='zhCN')
++ THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Incomplete ZA10 kidnapper installation'; END IF;
++ COMMIT;
++END//
++DELIMITER ;
++CALL za10_kidnapper_20261231();
++DROP PROCEDURE za10_kidnapper_20261231;
 diff --git a/mod-zulaman-reborn.cmake b/mod-zulaman-reborn.cmake
 new file mode 100644
 --- /dev/null
@@ -426,7 +467,7 @@ diff --git a/sql/uninstall.sql b/sql/uninstall.sql
 new file mode 100644
 --- /dev/null
 +++ b/sql/uninstall.sql
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,65 @@
 +-- Disable Reborn and run offline. Retain earned equipment by default. For an unused test realm only,
 +-- SET @za25_purge_items=1; in this session before sourcing this file.
 +DROP PROCEDURE IF EXISTS za25_uninstall_v1;
@@ -479,8 +520,14 @@ new file mode 100644
 +DELETE l FROM item_template_locale l JOIN za25_registry z ON z.kind='item' AND z.id=l.ID WHERE @za25_purge_items=1 AND l.locale='zhCN';
 +DELETE d FROM item_dbc d JOIN za25_registry z ON z.kind='item' AND z.id=d.ID WHERE @za25_purge_items=1;
 +DELETE i FROM item_template i JOIN za25_registry z ON z.kind='item' AND z.id=i.entry WHERE @za25_purge_items=1;
++ IF EXISTS (SELECT 1 FROM za25_registry WHERE kind='kidnapper' AND id=956882 AND source_id=924858) THEN
++  DELETE FROM creature_template_locale WHERE entry=956882 AND locale='zhCN';
++  DELETE FROM creature_template_movement WHERE CreatureId=956882;
++  DELETE FROM creature_template_model WHERE CreatureID=956882 AND Idx=0;
++  DELETE FROM creature_template WHERE entry=956882 AND name='Amani Kidnapper' AND VehicleId=532;
++ END IF;
 +DELETE FROM za25_registry WHERE kind<>'item' OR @za25_purge_items=1;
-+DELETE FROM updates WHERE state='MODULE' AND name='2026_12_29_00_zulaman_reborn.sql';
++DELETE FROM updates WHERE state='MODULE' AND name IN ('2026_12_29_00_zulaman_reborn.sql','2026_12_31_00_zulaman_kidnapper.sql');
 +COMMIT;
 +END//
 +DELIMITER ;
@@ -545,6 +592,157 @@ new file mode 100644
 +DELIMITER ;
 +CALL za25_upgrade_10h();
 +DROP PROCEDURE za25_upgrade_10h;
+diff --git a/src/ZA10Kidnapper.inc b/src/ZA10Kidnapper.inc
+new file mode 100644
+--- /dev/null
++++ b/src/ZA10Kidnapper.inc
+@@ -0,0 +1,146 @@
++// Akil'zon owns the vehicle. Store GUIDs only, including during passenger removal.
++ObjectGuid _kidnapper, _captive;
++uint32 _carryTime = 0, _nextZap = 0;
++
++void ReleaseCaptive(char const* reason, bool despawn = true)
++{
++    if (!_kidnapper)
++        return;
++    ObjectGuid const bird = _kidnapper, passenger = _captive;
++    _kidnapper.Clear();
++    _captive.Clear();
++    if (Player* player = ObjectAccessor::GetPlayer(*me, passenger))
++    {
++        // The core can remove the passenger before SummonedCreatureDies runs.
++        bool const carried = ZA25::IsCaptive(player) || !despawn;
++        if (Unit* vehicle = player->GetVehicleBase())
++            if (vehicle->GetGUID() == bird)
++                player->ExitVehicle();
++        // Bots send no client fall packets. End the exit spline on the platform.
++        if (carried && player->IsAlive() && !player->GetVehicle() && !player->GetTransport() &&
++            !player->IsBeingTeleported() && player->GetExactDist2d(me->GetHomePosition()) <= 40.f)
++        {
++            float const x = player->GetPositionX(), y = player->GetPositionY(), z = player->GetPositionZ();
++            float const floor = player->GetMapHeight(x, y, z + 1.f, true, 14.f);
++            if (floor < z - 0.1f && floor >= z - 12.f)
++            {
++                player->SetFallInformation(0, floor);
++                Movement::MoveSplineInit land(player);
++                land.MoveTo(x, y, floor, false);
++                land.SetTransportExit();
++                land.SetFall();
++                land.Launch();
++            }
++        }
++    }
++    if (despawn)
++        if (Creature* carrier = me->GetMap()->GetCreature(bird))
++            carrier->DespawnOrUnsummon();
++    LOG_INFO("server.za25", "ZA10 kidnapper: instance={} released={} elapsed={}ms", me->GetInstanceId(), reason, _carryTime);
++}
++
++void SummonedCreatureDies(Creature* summon, Unit* killer) override
++{
++    if (summon->GetGUID() == _kidnapper)
++    {
++        ReleaseCaptive("killed", false);
++        me->TextEmote("阿曼尼劫持者被击杀，人质已获救！", nullptr, true);
++    }
++    BossAI::SummonedCreatureDies(summon, killer);
++}
++
++void SummonedCreatureDespawn(Creature* summon) override
++{
++    if (summon->GetGUID() == _kidnapper)
++        ReleaseCaptive("despawn", false);
++    BossAI::SummonedCreatureDespawn(summon);
++}
++
++void UpdateKidnapper(uint32 diff)
++{
++    Player* player = ObjectAccessor::GetPlayer(*me, _captive);
++    Creature* bird = me->GetMap()->GetCreature(_kidnapper);
++    if (!player || !player->IsAlive() || player->IsBeingTeleported() || !bird || !bird->IsAlive() ||
++        player->GetVehicleBase() != bird || !me->IsEngaged() || !me->InSamePhase(player) || _cycloneGUID || _isRaining)
++        return ReleaseCaptive("interrupted");
++
++    _carryTime += diff;
++    if (_carryTime >= _nextZap)
++    {
++        // Cast from the carrier so Akil'zon's shared Zap multiplier doesn't apply.
++        _nextZap = (_carryTime / 2000 + 1) * 2000;
++        CastSpellExtraArgs args(TRIGGERED_FULL_MASK);
++        args.AddSpellBP0(4850);
++        bird->CastSpell(player, SPELL_ZAP, args);
++    }
++    if (_carryTime >= 10000)
++        ReleaseCaptive("timeout");
++}
++
++void TryKidnap()
++{
++    if (_kidnapper || _cycloneGUID || _isRaining || !me->IsAlive() || !me->IsEngaged())
++        return;
++    Position const& center = me->GetHomePosition();
++    std::vector<Player*> candidates;
++    for (auto const& ref : me->GetMap()->GetPlayers())
++    {
++        Player* player = ref.GetSource();
++        if (!player || player == me->GetVictim() || !player->IsAlive() || !player->IsInWorld() || player->IsGameMaster() ||
++            player->IsBeingTeleported() || player->GetVehicle() || player->GetTransport() || player->IsInFlight() ||
++            player->IsFalling() || ZA25::Tank(player) || player->GetGUID() == _markedForLightning ||
++            player->HasAura(SPELL_ELECTRICAL_STORM) || player->HasAura(SPELL_GUST_OF_WIND) ||
++            !me->IsEngagedBy(player) || !me->IsValidAttackTarget(player) || !me->IsWithinLOSInMap(player) ||
++            player->GetExactDist2d(center) > 38.f || std::abs(player->GetPositionZ() - center.GetPositionZ()) > 4.f)
++            continue;
++        candidates.push_back(player);
++    }
++    if (candidates.empty())
++        return;
++
++    Player* player = Acore::Containers::SelectRandomContainerElement(candidates);
++    Position start = player->GetPosition();
++    start.m_positionZ += 2.f;
++    // Independent lifetime guard if the boss stops updating during a wipe.
++    Creature* bird = me->SummonCreature(ZA25::Kidnapper, start, TEMPSUMMON_TIMED_DESPAWN, 12000);
++    if (!bird || !bird->GetVehicleKit())
++    {
++        if (bird)
++            bird->DespawnOrUnsummon();
++        LOG_ERROR("server.za25", "ZA10 kidnapper: missing vehicle, check the world update for 956882");
++        return;
++    }
++    bird->SetDisableGravity(true);
++    // Seat 0 is a forced passenger seat. No charm, mount or gravity changes on the player.
++    SpellCastResult const result = player->CastCustomSpell(VEHICLE_SPELL_RIDE_HARDCODED,
++        SPELLVALUE_BASE_POINT0, 1, bird, TRIGGERED_FULL_MASK);
++    if (player->GetVehicleBase() != bird)
++    {
++        LOG_WARN("server.za25", "ZA10 kidnapper: boarding failed result={}", uint32(result));
++        bird->DespawnOrUnsummon();
++        return;
++    }
++    _kidnapper = bird->GetGUID();
++    _captive = player->GetGUID();
++    _carryTime = 0;
++    _nextZap = 2000;
++
++    // Fly inwards, then circle above the platform. Keep the drop below fall-damage height.
++    Movement::PointsArray path;
++    path.emplace_back(start.GetPositionX(), start.GetPositionY(), start.GetPositionZ());
++    float const angle = center.GetAngle(player);
++    for (unsigned i = 0; i <= 24; ++i)
++    {
++        float const a = angle + float(i) * 0.39269908f;
++        path.emplace_back(center.GetPositionX() + 8.f * std::cos(a), center.GetPositionY() + 8.f * std::sin(a),
++            center.GetPositionZ() + 6.f);
++    }
++    Movement::MoveSplineInit flight(bird);
++    flight.MovebyPath(path);
++    flight.SetFly();
++    flight.SetVelocity(7.f);
++    if (flight.Launch() <= 0)
++        return ReleaseCaptive("flight failed");
++    me->TextEmote(std::string("阿曼尼劫持者抓走了 ") + player->GetName() + "！集火劫持者救人！", player, true);
++    LOG_INFO("server.za25", "ZA10 kidnapper: instance={} boarded hp={}", me->GetInstanceId(), bird->GetMaxHealth());
++}
 diff --git a/src/ZA10Nalorakk.inc b/src/ZA10Nalorakk.inc
 new file mode 100644
 --- /dev/null
@@ -773,7 +971,7 @@ new file mode 100644
 +        if (slot % 3 != batch || !player->IsAlive() || !boss->IsEngagedBy(player) || Tank(player) ||
 +            !boss->IsValidAttackTarget(player) || boss->GetExactDist(player) > 80.f || !boss->IsWithinLOSInMap(player))
 +            continue;
-+        if (player->GetGUID() == protectedTarget || PulseProtected(boss, player))
++        if (player->GetGUID() == protectedTarget || PulseProtected(boss, player) || IsCaptive(player))
 +        {
 +            ++cycle.skipped;
 +            continue;
@@ -797,112 +995,176 @@ diff --git a/src/ZA10Riders.inc b/src/ZA10Riders.inc
 new file mode 100644
 --- /dev/null
 +++ b/src/ZA10Riders.inc
-@@ -0,0 +1,95 @@
-+// Heroic only. The two landings are about 61 yards apart. Use the spawn's
-+// home position so a rider pulled down the stairs still belongs to its wave.
-+bool RidersNearby(bool upper) const
+@@ -0,0 +1,140 @@
++// 10H only. A map can outlive the two-hour trash timer. Resolve the actual
++// spawns on each check, including after a partial wipe or a map reload.
++uint32 _guardCheck = 0;
++bool _sentGuards = false;
++
++void UpdateHeroicGuards(uint32 diff)
 +{
-+    float const y = upper ? 1315.f : 1376.f;
-+    for (auto const& ref : me->GetMap()->GetPlayers())
++    if (me->IsEngaged() || me->IsInEvadeMode() || instance->GetBossState(DATA_NALORAKK) == DONE)
++        return;
++    if (_guardCheck > diff)
 +    {
-+        Player* p = ref.GetSource();
-+        if (p && p->IsAlive() && p->IsInWorld() && !p->IsGameMaster() && !p->IsBeingTeleported() &&
-+            me->InSamePhase(p) && p->GetExactDist(-80.f, y, 41.f) <= 32.f)
-+            return true;
++        _guardCheck -= diff;
++        return;
 +    }
-+    return false;
-+}
++    _guardCheck = 1000;
++    Map* map = me->GetMap();
++    if (!map->HavePlayers())
++        return;
 +
-+void AwaitRiders(bool upper)
-+{
-+    _active = false; // Do not run the classic proximity handler for these waves.
-+    _introScheduler.Schedule(6s, [this, upper](TaskContext context)
++    struct Landing
 +    {
-+        if (!RidersNearby(upper))
++        Position boss;
++        uint32 spawns[4];
++    };
++    static Landing const waves[] = {
++        {{16.962f, 1414.6f, 11.927f, 6.23f}, {86698, 86699, 86700, 0}},
++        {{-52.642f, 1419.36f, 27.31f, 6.25f}, {89259, 89260, 89261, 89262}},
++        {{-80.072f, 1374.56f, 40.87f, 1.54f}, {89263, 89264, 0, 0}},
++        {{-80.072f, 1295.78f, 48.6f, 1.54f}, {89268, 89269, 89270, 89271}}
++    };
++
++    uint8 next = PHASE_START_COMBAT;
++    std::vector<ObjectGuid> guards;
++    bool idle = false, returning = false;
++    for (uint8 i = 0; i < 4; ++i)
++    {
++        Position const& pos = waves[i].boss;
++        if (!map->IsGridLoaded(pos.GetPositionX(), pos.GetPositionY()))
++            map->LoadGrid(pos.GetPositionX(), pos.GetPositionY());
++        for (uint32 spawn : waves[i].spawns)
 +        {
-+            context.Repeat(1s);
-+            return;
-+        }
-+        me->SetFacingTo(1.54f);
-+        SendRiders(upper);
-+    });
-+}
-+
-+void SendRiders(bool upper)
-+{
-+    _active = false;
-+    float const y = upper ? 1315.f : 1376.f;
-+    me->GetMap()->LoadGrid(-80.f, y);
-+    std::vector<ObjectGuid> ids;
-+    unsigned riders = 0, mounted = 0;
-+    // Once per wave, select the existing spawns even if they are already in combat.
-+    for (auto const& spawn : me->GetMap()->GetCreatureBySpawnIdStore())
-+    {
-+        Creature* guard = spawn.second;
-+        if (guard->GetEntry() != NPC_AMANISHI_WARBRINGER && (!upper || guard->GetEntry() != NPC_AMANISHI_MEDICINE_MAN))
-+            continue;
-+        if (!guard->IsAlive() || !me->InSamePhase(guard) || guard->GetHomePosition().GetExactDist(-80.f, y, 41.f) > 14.f)
-+            continue;
-+        ids.push_back(guard->GetGUID());
-+        if (guard->GetEntry() == NPC_AMANISHI_WARBRINGER)
-+        {
-+            ++riders;
-+            mounted += guard->IsMounted();
-+        }
-+    }
-+    for (ObjectGuid const& id : ids)
-+        if (Creature* guard = me->GetMap()->GetCreature(id))
-+            if (!guard->IsInCombat())
-+                guard->SetInCombatWithZone();
-+    Talk(upper ? SAY_WAVE4 : SAY_WAVE3);
-+    LOG_INFO("server.za25", "ZA10 riders: instance={} wave={} guards={} riders={} mounted={}",
-+        me->GetInstanceId(), upper ? 4 : 3, ids.size(), riders, mounted);
-+
-+    // Never retain Creature pointers across updates. A reset cancels this task.
-+    _introScheduler.Schedule(1s, [this, upper, ids](TaskContext context)
-+    {
-+        bool alive = false, fighting = false;
-+        for (ObjectGuid const& id : ids)
-+            if (Creature* guard = me->GetMap()->GetCreature(id))
-+                if (guard->IsAlive())
++            if (!spawn)
++                break;
++            auto range = map->GetCreatureBySpawnIdStore().equal_range(spawn);
++            bool alive = false;
++            for (auto it = range.first; it != range.second; ++it)
++            {
++                Creature* guard = it->second;
++                if (!guard->IsAlive() || !guard->IsInWorld() || !me->InSamePhase(guard))
++                    continue;
++                alive = true;
++                if (next == PHASE_START_COMBAT)
++                    next = i;
++                if (next == i)
 +                {
-+                    alive = true;
-+                    fighting |= guard->IsInCombat() || guard->isMoving();
++                    guards.push_back(guard->GetGUID());
++                    idle |= !guard->IsInCombat();
++                    returning |= guard->IsInEvadeMode();
 +                }
-+        if (alive)
-+        {
-+            if (fighting)
-+                context.Repeat(1s);
-+            else
-+                AwaitRiders(upper); // Retry after an evade, including a partial wipe.
-+            return;
++                // Don't pull the boss backwards while a later wave is fighting.
++                if (next < _phase && i == _phase && guard->IsInCombat())
++                    return;
++                break;
++            }
++            // A missing grid object is not proof of death. Wait for the map
++            // to process an expired respawn before advancing or unlocking.
++            if (!alive && map->GetCreatureRespawnTime(spawn) <= GameTime::GetGameTime().count())
++                return;
 +        }
-+        if (!upper)
++    }
++
++    if (next != _phase)
++    {
++        uint8 const old = _phase;
++        _phase = next;
++        _sentGuards = false;
++        _ranIntro = next == PHASE_START_COMBAT;
++        me->SetImmuneToAll(!_ranIntro);
++        me->SetReactState(_ranIntro ? REACT_AGGRESSIVE : REACT_PASSIVE);
++        Position home = waves[_ranIntro ? 3 : next].boss;
++        me->SetHomePosition(home);
++        LOG_INFO("server.za25", "ZA10 guards: instance={} phase={} -> {} ready={}",
++            me->GetInstanceId(), old, next, _ranIntro);
++        if (!_ranIntro && next == old + 1)
 +        {
 +            Talk(SAY_RUN_AWAY);
-+            me->GetMotionMaster()->MoveWaypoint(me->GetEntry() * 100 + 3, false);
-+            _phase = PHASE_SEND_GUARDS_4;
-+            AwaitRiders(true);
++            me->GetMotionMaster()->MoveWaypoint(me->GetEntry() * 100 + next, false);
++            _guardCheck = next == 1 ? 5000 : 6000;
 +            return;
 +        }
-+        _phase = PHASE_START_COMBAT;
-+        _ranIntro = true;
-+        me->SetHomePosition(me->GetPosition());
-+        me->SetImmuneToAll(false);
-+        me->SetReactState(REACT_AGGRESSIVE);
-+        LOG_INFO("server.za25", "ZA10 riders: instance={} guards cleared, boss ready", me->GetInstanceId());
-+    });
++        // A reloaded or rewound encounter may skip several waypoints.
++        if (me->GetExactDist(home) > 2.f)
++        {
++            me->GetMotionMaster()->Clear();
++            me->NearTeleportTo(home);
++        }
++    }
++    if (_ranIntro || returning || (!idle && _sentGuards))
++        return;
++
++    Position const& pos = waves[next].boss;
++    bool nearby = false;
++    for (auto const& ref : map->GetPlayers())
++    {
++        Player* player = ref.GetSource();
++        if (!player || !player->IsAlive() || !player->IsInWorld() || player->IsGameMaster() ||
++            player->IsBeingTeleported() || player->HasAuraType(SPELL_AURA_FEIGN_DEATH) || !me->InSamePhase(player))
++            continue;
++        if (next < 2 ? (player->GetExactDist(pos) <= me->GetSightRange(player) && me->CanSeeOrDetect(player))
++                     : player->GetExactDist(-80.f, next == 2 ? 1376.f : 1315.f, 41.f) <= 32.f)
++        {
++            nearby = true;
++            break;
++        }
++    }
++    if (!nearby)
++    {
++        _sentGuards = false;
++        return;
++    }
++    me->SetFacingTo(pos.GetOrientation());
++    unsigned riders = 0, mounted = 0;
++    for (ObjectGuid const& id : guards)
++        if (Creature* guard = map->GetCreature(id))
++        {
++            if (guard->GetEntry() == NPC_AMANISHI_WARBRINGER)
++            {
++                ++riders;
++                mounted += guard->IsMounted();
++            }
++            if (!guard->IsInCombat())
++                guard->SetInCombatWithZone();
++        }
++    if (!_sentGuards)
++        Talk(SAY_WAVE1 + next);
++    _sentGuards = true;
++    _guardCheck = 2000;
++    LOG_INFO("server.za25", "ZA10 riders: instance={} wave={} guards={} riders={} mounted={}",
++        me->GetInstanceId(), next + 1, guards.size(), riders, mounted);
 +}
 diff --git a/src/ZA10Route.inc b/src/ZA10Route.inc
 new file mode 100644
 --- /dev/null
 +++ b/src/ZA10Route.inc
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,174 @@
 +// Included in instance_zulaman_InstanceMapScript. State is private to this lockout.
 +uint32 _routeCheck = 0;
 +uint8 _emptyChecks = 0;
 +bool _watchHawks = false, _trainerDefeated = false;
 +ObjectGuid _trainer;
++
++// These two guardians and eight savages participate in Harrison's opening scene.
++// Other packs use the same creature entries, including the ones near Zul'jin.
++static constexpr uint32 GateSpawns[] = {86194, 86914, 85580, 86132, 86162, 86913, 86915, 86916, 86918, 86920};
++
++static bool IsGateMob(CreatureData const* data)
++{
++    return data && (data->id == NPC_AMANISHI_GUARDIAN || data->id == NPC_AMANISHI_SAVAGE) && data->posY >= 1500.f;
++}
++
++uint32 GetCreatureEntry(ObjectGuid::LowType guid, CreatureData const* data) override
++{
++    // The persisted value also marks an open gate after the timer expires or is disabled.
++    if (ZA25::Active(instance) && GetPersistentData(DATA_TIMED_RUN) && IsGateMob(data))
++        for (uint32 spawn : GateSpawns)
++            if (data->spawnId == spawn)
++                return 0;
++    return InstanceScript::GetCreatureEntry(guid, data);
++}
 +
 +Creature* LiveSpawn(uint32 spawn, uint32 entry)
 +{
@@ -911,6 +1173,39 @@ new file mode 100644
 +        if (it->second->GetEntry() == entry && it->second->IsAlive() && it->second->IsInWorld())
 +            return it->second;
 +    return nullptr;
++}
++
++void PrepareGateAmbush()
++{
++    // The gong and the ambush are on opposite sides of a grid boundary. Load
++    // the initial wave before committing the gate flag that blocks later loads.
++    for (uint32 spawn : GateSpawns)
++    {
++        CreatureData const* data = sObjectMgr->GetCreatureData(spawn);
++        if (!IsGateMob(data) || data->mapid != instance->GetId())
++            continue;
++        instance->LoadGrid(data->posX, data->posY);
++        if (Creature* mob = LiveSpawn(spawn, data->id))
++            mob->SetRespawnDelay(WEEK); // In-place respawns bypass GetCreatureEntry.
++    }
++}
++
++bool RestoreRouteSpawn(uint32 spawn)
++{
++    auto range = instance->GetCreatureBySpawnIdStore().equal_range(spawn);
++    Creature* legacy = nullptr;
++    for (auto it = range.first; it != range.second; ++it)
++    {
++        if (it->second->IsAlive())
++            return false;
++        if (it->second->IsRespawnCompatibilityMode())
++            legacy = it->second;
++    }
++    if (legacy)
++        legacy->Respawn(true);
++    else
++        instance->ForceCreatureRespawn(spawn);
++    return true;
 +}
 +
 +// Dynamic spawns lose their runtime GUID when removed. Snapshot only pending
@@ -930,24 +1225,7 @@ new file mode 100644
 +    }
 +    unsigned restored = 0;
 +    for (uint32 spawn : pending)
-+    {
-+        auto range = instance->GetCreatureBySpawnIdStore().equal_range(spawn);
-+        Creature* legacy = nullptr;
-+        bool alive = false;
-+        for (auto it = range.first; it != range.second; ++it)
-+        {
-+            alive |= it->second->IsAlive();
-+            if (it->second->IsRespawnCompatibilityMode())
-+                legacy = it->second;
-+        }
-+        if (alive)
-+            continue;
-+        if (legacy)
-+            legacy->Respawn(true);
-+        else
-+            instance->ForceCreatureRespawn(spawn);
-+        ++restored;
-+    }
++        restored += RestoreRouteSpawn(spawn);
 +    LOG_INFO("server.za25", "ZA10 restore: instance={} eggs={} queued={}", instance->GetInstanceId(), eggs, restored);
 +}
 +
@@ -984,10 +1262,29 @@ new file mode 100644
 +        }
 +}
 +
++// The Tempest returns after 30 minutes, the Lookout after two hours.
++// Reconcile both the retained DONE state and a fresh map's NOT_STARTED state.
++void RearmGauntlet()
++{
++    if (_akilzonGauntlet == IN_PROGRESS || GetBossState(DATA_AKILZON) == DONE ||
++        GetBossState(DATA_AKILZON) == IN_PROGRESS)
++        return;
++    Creature* tempest = LiveSpawn(89283, NPC_AMANISHI_TEMPEST);
++    if (!tempest || tempest->IsEngaged() || tempest->IsInEvadeMode())
++        return;
++    if (_akilzonGauntlet == DONE)
++    {
++        _akilzonGauntlet = NOT_STARTED;
++        _emptyChecks = 0;
++        LOG_INFO("server.za25", "ZA10 gauntlet rearmed: instance={}", instance->GetInstanceId());
++    }
++    // Restore only the runner. Leave killed slope packs on their own timers.
++    if (instance->GetCreatureRespawnTime(89281) > GameTime::GetGameTime().count())
++        RestoreRouteSpawn(89281);
++}
++
 +void UpdateHeroicRoute(uint32 diff)
 +{
-+    if (!_watchHawks && _akilzonGauntlet != IN_PROGRESS)
-+        return;
 +    if (_routeCheck > diff)
 +    {
 +        _routeCheck -= diff;
@@ -996,6 +1293,8 @@ new file mode 100644
 +    _routeCheck = 1000;
 +    if (_watchHawks)
 +        UpdateHawkPack();
++    if (instance->HavePlayers())
++        RearmGauntlet();
 +    if (_akilzonGauntlet != IN_PROGRESS)
 +        return;
 +    // A single guard evading is not a wipe. Give returning runners time to
@@ -1053,7 +1352,7 @@ diff --git a/src/ZA25.h b/src/ZA25.h
 new file mode 100644
 --- /dev/null
 +++ b/src/ZA25.h
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,36 @@
 +#pragma once
 +
 +#include "Map.h"
@@ -1061,6 +1360,14 @@ new file mode 100644
 +
 +namespace ZA25
 +{
++inline constexpr uint32 Kidnapper = 956882;
++
++inline bool IsCaptive(Unit const* unit)
++{
++    Unit const* carrier = unit->GetVehicleBase();
++    return carrier && carrier->GetEntry() == Kidnapper;
++}
++
 +// Loaded before map threads start. The mode and map are deliberately not configurable.
 +struct Settings
 +{
@@ -1086,8 +1393,10 @@ diff --git a/src/ZA25Akilzon.inc b/src/ZA25Akilzon.inc
 new file mode 100644
 --- /dev/null
 +++ b/src/ZA25Akilzon.inc
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,213 @@
 +// Included inside boss_akilzon. Keep the one-minute rhythm used by the bot strategy.
++#include "ZA10Kidnapper.inc"
++
 +void CancelStorm()
 +{
 +    _cycloneGUID.Clear();
@@ -1098,6 +1407,7 @@ new file mode 100644
 +
 +void EndStorm()
 +{
++    ReleaseCaptive("encounter ended");
 +    ObjectGuid target = _cycloneGUID;
 +    _cycloneGUID.Clear(); // suppress the expiry callback during a wipe or kill
 +    if (target)
@@ -1109,9 +1419,17 @@ new file mode 100644
 +
 +Unit* PickConductor(float range)
 +{
-+    if (Unit* player = SelectTarget(SelectTargetMethod::Random, 0, range, true, false, -int32(SPELL_GUST_OF_WIND)))
++    auto pick = [this, range](bool fallback)
++    {
++        DefaultTargetSelector valid(me, range, true, fallback, fallback ? 0 : -int32(SPELL_GUST_OF_WIND));
++        return SelectTarget(SelectTargetMethod::Random, 0, [&](Unit const* unit)
++        {
++            return valid(unit) && !ZA25::IsCaptive(unit);
++        });
++    };
++    if (Unit* player = pick(false))
 +        return player;
-+    return SelectTarget(SelectTargetMethod::Random, 0, range, true);
++    return pick(true);
 +}
 +
 +bool CanStrike() const
@@ -1124,6 +1442,11 @@ new file mode 100644
 +void BeginTempest()
 +{
 +    _markedForLightning.Clear();
++    scheduler.Schedule(11s, [this](TaskContext context)
++    {
++        TryKidnap();
++        context.Repeat(30s);
++    });
 +    // Separate the strike, static splash, chain and gather windows. Schedule by cycle
 +    // rather than letting randomized intervals drift into the wind-up to the storm.
 +    for (uint32 seconds : { 10u, 28u, 47u })
@@ -1142,7 +1465,7 @@ new file mode 100644
 +                    me->m_Events.AddEventAtOffset([this, guid = target->GetGUID()]
 +                    {
 +                        Unit* marked = ObjectAccessor::GetUnit(*me, guid);
-+                        if (CanStrike() && marked && marked->IsAlive() && me->IsValidAttackTarget(marked))
++                        if (CanStrike() && marked && marked->IsAlive() && !ZA25::IsCaptive(marked) && me->IsValidAttackTarget(marked))
 +                            DoCast(marked, SPELL_CALL_LIGHTNING, true);
 +                    }, 2s);
 +                }
@@ -1156,6 +1479,7 @@ new file mode 100644
 +            {
 +                std::list<Unit*> pool;
 +                SelectTargetList(pool, 10, SelectTargetMethod::Random, 0, 60.0f, true, false);
++                pool.remove_if(ZA25::IsCaptive);
 +                // 44008 hits everyone in 12 yards. Do not stack multiple splashes on one group.
 +                std::vector<Unit*> chosen;
 +                while (!pool.empty() && chosen.size() < ZA25::cfg.staticTargets)
@@ -1221,6 +1545,7 @@ new file mode 100644
 +    });
 +    scheduler.Schedule(51s, [this](TaskContext context)
 +    {
++        ReleaseCaptive("storm warning");
 +        SetWeather(WEATHER_STATE_HEAVY_RAIN, 0.9999f);
 +        _isRaining = true;
 +        me->TextEmote("暴雨将至，准备在风暴目标脚下集合！", nullptr, true);
@@ -1769,7 +2094,7 @@ diff --git a/src/ZulAmanReborn.cpp b/src/ZulAmanReborn.cpp
 new file mode 100644
 --- /dev/null
 +++ b/src/ZulAmanReborn.cpp
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,344 @@
 +#include "ZA25.h"
 +#include "AllCreatureScript.h"
 +#include "Config.h"
@@ -1867,15 +2192,21 @@ new file mode 100644
 +{
 +public:
 +    Access() : PlayerScript("za25_access", { PLAYERHOOK_CAN_ENTER_MAP, PLAYERHOOK_ON_BEFORE_LOGOUT, PLAYERHOOK_ON_BEFORE_TELEPORT }) { }
++    static void LeaveEncounter(Player* player)
++    {
++        if (!Active(player))
++            return;
++        if (IsCaptive(player))
++            player->ExitVehicle();
++        player->RemoveAurasDueToSpell(43648);
++    }
 +    void OnPlayerBeforeLogout(Player* player) override
 +    {
-+        if (Active(player))
-+            player->RemoveAurasDueToSpell(43648);
++        LeaveEncounter(player);
 +    }
 +    bool OnPlayerBeforeTeleport(Player* player, uint32, float, float, float, float, uint32, Unit*) override
 +    {
-+        if (Active(player))
-+            player->RemoveAurasDueToSpell(43648);
++        LeaveEncounter(player);
 +        return true;
 +    }
 +    bool OnPlayerCanEnterMap(Player* player, MapEntry const* entry, InstanceTemplate const*, MapDifficulty const* diff, bool) override

@@ -43,7 +43,13 @@ diff --git a/src/server/game/AI/SmartScripts/SmartScript.cpp b/src/server/game/A
      ProcessEventsFor(SMART_EVENT_RESET);
      mLastInvoker.Clear();
      mCounterList.clear();
-@@ -5425,6 +5440,13 @@
+@@ -777,2 +792,5 @@
+                     SpellCastResult result = me->CastSpell(target->ToUnit(), e.action.cast.spell, triggerFlags);
++                    if (me->GetEntry() == 23580 && ZA25::Active(me) && e.action.cast.spell == 42496)
++                        LOG_INFO("server.za25", "ZA10 roar: instance={} spawn={} self={} result={}",
++                            me->GetInstanceId(), me->GetSpawnId(), target == me, uint32(result));
+                     bool spellCastFailed = (result != SPELL_CAST_OK && result != SPELL_FAILED_SPELL_IN_PROGRESS);
+@@ -5425,6 +5443,20 @@
              usingEntryScript = true;
          }
  
@@ -51,13 +57,20 @@ diff --git a/src/server/game/AI/SmartScripts/SmartScript.cpp b/src/server/game/A
 +        if (usingEntryScript && ZA25::Active(me) && me->GetCreatureTemplate() &&
 +            me->GetCreatureTemplate()->Entry == 900000u + me->GetEntry())
 +            for (auto& event : e)
++            {
 +                if ((event.event.event_flags & SMART_EVENT_FLAG_DIFFICULTY_ALL) == SMART_EVENT_FLAG_DIFFICULTY_0)
 +                    event.event.event_flags |= SMART_EVENT_FLAG_DIFFICULTY_2;
++                // Furious Roar has zero range. SmartAI checks distance against the
++                // selected target before resolving the spell's caster-only effects.
++                if (me->GetEntry() == 23580 && event.GetActionType() == SMART_ACTION_CAST &&
++                    event.action.cast.spell == 42496 && event.GetTargetType() == SMART_TARGET_VICTIM)
++                    event.target.type = SMART_TARGET_SELF;
++            }
 +
          FillScript(e, me, nullptr);
  
          if (!usingEntryScript)
-@@ -5491,6 +5513,7 @@
+@@ -5491,6 +5523,7 @@
      for (SmartScriptHolder& event : mEvents)
          InitTimer(event);//calculate timers for first time use
  

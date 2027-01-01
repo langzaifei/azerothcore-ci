@@ -4,6 +4,8 @@
 
 原门通向 70 级十人普通。80 级团队用门口独立传送门 956880 进入十人英雄，地图 568、难度 2。英雄基础周期 604800 秒，按核心的团队重置日管理。重启保留进度。建议两坦、两至三治疗，装等 264～277。
 
+十人英雄首次开门时会出现 2 名守卫和 8 名野蛮人。开门后，这一波在同一份副本存档中不再刷新。救援倒计时结束、离开副本或重启服务器都不会重开这场伏击。
+
 ## 从源码构建
 
 在全新的工作目录以普通用户运行。磁盘和内存不足时减少并发数。
@@ -43,11 +45,13 @@ for f in etc/*.conf.dist etc/modules/*.conf.dist; do cp -n "$f" "${f%.dist}"; do
 4. 在 `/opt/azerothcore/bin` 下分两个终端依次执行 `./authserver`、`./worldserver`。核心完成基础库更新后，自动扫描 `sql-source/modules/mod-zulaman-reborn/data/sql/db-world/`。成功后会在 `acore_world.updates` 记录文件名、校验值和 `MODULE` 状态。下列命令只用于核对安装结果。
 
 ```bash
-mysql -u acore -p acore_world -e "SELECT name,state,timestamp FROM updates WHERE name LIKE '%zulaman_reborn.sql';"
+mysql -u acore -p acore_world -e "SELECT name,state,timestamp FROM updates WHERE name LIKE '%zulaman%.sql';"
 mysql -u acore -p acore_world -e 'SELECT ID,MapID,Difficulty,MaxPlayers,RaidDuration FROM mapdifficulty_dbc WHERE MapID=568; SELECT kind,COUNT(*) FROM za25_registry GROUP BY kind;'
 ```
 
-预期英雄记录为 `9568 / 568 / 2 / 10 / 604800`，登记中有 36 件装备、45 种 NPC 和一个传送门。检查启动日志 `ZA25: enabled=`。新服在 World 控制台用 `account create` 创建自己的账号。跨机器登录还要配置 `acore_auth.realmlist` 的地址及相应网络访问。测试原门、英雄传送门和在副本内重新登录，重启后核对进度。
+预期英雄记录为 `9568 / 568 / 2 / 10 / 604800`，登记中有 36 件装备、45 种难度模板、一个传送门和一条 `kidnapper` 记录。检查启动日志 `ZA25: enabled=`。新服在 World 控制台用 `account create` 创建自己的账号。跨机器登录还要配置 `acore_auth.realmlist` 的地址及相应网络访问。测试原门、英雄传送门和在副本内重新登录，重启后核对进度。
+
+10H 埃基尔松每分钟第 11、41 秒尝试召唤阿曼尼劫持者（`956882`），抓起一名非坦克玩家。劫持者每 2 秒对人质造成 4,850 点基础自然伤害，不叠加首领法术伤害倍率。击杀劫持者、满 10 秒、暴雨预警或战斗结束都会释放人质。`ZA10 kidnapper` 日志记录抓取和释放原因。劫持者使用已有雄鹰模型和载具座位，原先的俯冲雄鹰仍然保留。
 
 ## 旧服与客户端
 
@@ -70,7 +74,7 @@ python3 /opt/azerothcore/sql/mod-zulaman-reborn/client_dbc.py ./input-dbc ./outp
 | 0049 | `0049-playbot-server.patch` | 核心仓库，原有 Flower 服务端定制 |
 | 0050 | `0050-azerothcore-zulaman-reborn.patch` | 核心仓库，SmartAI 英雄事件、骑兵坐骑、双坦横扫、军刀猛击和模块 SQL 开关 |
 | 0051 | `0051-zulaman-reborn-scripts.patch` | 核心仓库，祖阿曼六王、实例、路线、救援和灭团重开，共 8 个文件 |
-| 0052 | `0052-playerbots-zulaman-reborn.patch` | `modules/mod-playerbots` 仓库，站位、避让、治疗和驱散，共 4 个文件 |
+| 0052 | `0052-playerbots-zulaman-reborn.patch` | `modules/mod-playerbots` 仓库，站位、避让、治疗、驱散和集火劫持者，共 5 个文件 |
 | 模块安装 | `modules/mod-zulaman-reborn.patch` | 新建 `modules/mod-zulaman-reborn/`，只安装模块源文件、配置模板、SQL、客户端表工具和 CMake 文件 |
 
 `patches_flower/` 根目录按四位数字编号。`apply-playbot.sh` 将核心补丁按文件名应用到核心仓库，跳过 `NNNN-playerbots-*.patch`。`checkout-playbot-modules.sh` 下载机器人模块，先处理已有优化，再把根目录的 `NNNN-playerbots-*.patch` 按编号应用到 `mod-playerbots` 仓库。每份补丁只记录一次哈希。
