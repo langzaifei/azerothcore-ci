@@ -6,6 +6,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      runner:
+        description: 'Apple Silicon 运行器，排队超时可切换版本重试'
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
       patches:
         description: 'all 包含所有补丁，server-only 仅应用 Flower 定制补丁'
         type: choice
@@ -41,7 +46,7 @@ jobs:
 
   build:
     needs: resolve
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 300
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
@@ -74,8 +79,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: playbot-macos-26-arm64-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: playbot-macos-26-arm64-
+          key: playbot-${{ inputs.runner || 'macos-15' }}-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: playbot-${{ inputs.runner || 'macos-15' }}-arm64-
       - name: Build native servers and bundle the runtime
         run: |
           bash ci/scripts/build-playbot.sh

@@ -7,13 +7,15 @@
 | 工作流 | 运行环境 | Release 包 | 标签 |
 | --- | --- | --- | --- |
 | [build-linux.yml](https://github.com/langzaifei/azerothcore-ci/actions/workflows/build-linux.yml) | 正式服 Ubuntu 24.04 x86_64 | `azerothcore-linux-x86_64.tar.gz` | `v…`，完整版设为 Latest |
-| [build-macos.yml](https://github.com/langzaifei/azerothcore-ci/actions/workflows/build-macos.yml) | 本机测试服 macOS 26 Apple Silicon | `azerothcore-macos-arm64.tar.gz` | `macos-<运行 ID>-<尝试号>`，保留 Linux Latest |
+| [build-macos.yml](https://github.com/langzaifei/azerothcore-ci/actions/workflows/build-macos.yml) | 本机测试服 macOS 15 Apple Silicon | `azerothcore-macos-arm64.tar.gz` | `macos-<运行 ID>-<尝试号>`，保留 Linux Latest |
 
 Linux 每天北京时间 03:27 计划检查上游版本。如果已发布相同核心、模块和 CI 提交的完整包，则跳过构建。两个工作流均默认使用 `all`，手动选择 `server-only` 会跳过 `patches/` 的优化并发布预发布包。发布不会自动替换已安装的服务器。
 
 两个平台都从 `mod-playerbots/azerothcore-wotlk` 的 `Playerbot` 分支及 [模块清单](playbot-modules.txt) 解析提交，应用 [Flower 补丁](patches_flower/README.md)。每次构建分别锁定版本，包内的 `BUILD-MANIFEST.txt` 记录实际提交、编译平台和补丁校验值。
 
 ## Mac 安装
+
+自动构建使用 `macos-15`。若 GitHub 因运行器容量不足取消任务，可在 **Run workflow** 中选择 `macos-26` 重试。两个版本都检查 arm64 架构并使用独立编译缓存。
 
 从 `macos-` 标签下载 arm64 压缩包和同名 `.sha256` 文件，在空目录中执行以下命令。
 
