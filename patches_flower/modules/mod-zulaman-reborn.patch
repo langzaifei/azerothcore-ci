@@ -15,27 +15,26 @@ diff --git a/conf/zulaman_reborn.conf.dist b/conf/zulaman_reborn.conf.dist
 new file mode 100644
 --- /dev/null
 +++ b/conf/zulaman_reborn.conf.dist
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,23 @@
 +[worldserver]
-+# Set to 1 and enable the World bit (4) in Updates.EnableDatabases for installation.
-+# Restart World after changes. 0 skips this module's updates and keeps installed data.
-+ZulAmanReborn.Enable = 0
++# Restart worldserver after changes. Enable=0 blocks normal entry, SQL stays installed.
++ZulAmanReborn.Enable = 1
 +# 80, 10-player Heroic. Base HP below uses the original 25-player budget.
 +ZulAmanReborn.BossHealthRate = 0.45
 +ZulAmanReborn.BossDamageRate = 2.0
-+ZulAmanReborn.BossSpellDamageRate = 1.30
-+ZulAmanReborn.TrashHealthRate = 0.45
-+ZulAmanReborn.TrashDamageRate = 1.20
-+ZulAmanReborn.TrashSpellDamageRate = 1.15
++ZulAmanReborn.BossSpellDamageRate = 1.50
++ZulAmanReborn.TrashHealthRate = 0.70
++ZulAmanReborn.TrashDamageRate = 1.80
++ZulAmanReborn.TrashSpellDamageRate = 1.50
 +ZulAmanReborn.Nalorakk.Health = 18000000
 +ZulAmanReborn.Akilzon.Health = 20000000
 +ZulAmanReborn.Janalai.Health = 23000000
 +ZulAmanReborn.Halazzi.EffectiveHealth = 26000000
 +ZulAmanReborn.HexLord.Health = 28000000
 +ZulAmanReborn.Zuljin.Health = 38000000
-+ZulAmanReborn.Nalorakk.SurgeDamage = 24000
-+ZulAmanReborn.Nalorakk.BleedDamage = 5500
-+ZulAmanReborn.Akilzon.StaticTargets = 2
++ZulAmanReborn.Nalorakk.SurgeDamage = 26000
++ZulAmanReborn.Nalorakk.BleedDamage = 6000
++ZulAmanReborn.Akilzon.StaticTargets = 3
 +ZulAmanReborn.Janalai.FireBombDamage = 30000
 +ZulAmanReborn.TimedRun.Enable = 1
 +ZulAmanReborn.TimedRun.InitialMinutes = 25
